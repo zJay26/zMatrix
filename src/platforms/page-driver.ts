@@ -343,7 +343,7 @@ export async function pageDriver(request: PageRequest): Promise<PageResult> {
         );
       document.documentElement.dataset.tonggaoTask = request.taskId;
       let markdown = content.markdown;
-      let html = content.html;
+      const html = content.html;
       if (platform === "cnblogs") {
         for (const asset of content.assets) {
           if (!markdown.includes(`asset://${asset.id}`)) continue;
@@ -414,7 +414,7 @@ export async function pageDriver(request: PageRequest): Promise<PageResult> {
       else if (bodyEditor instanceof HTMLTextAreaElement)
         nativeSet(bodyEditor, markdown);
       else if (platform === "csdn") nativeSet(bodyEditor, markdown);
-      else {
+      else if (html.trim()) {
         bodyEditor.focus();
         const transfer = new DataTransfer();
         transfer.setData("text/html", html);
@@ -437,7 +437,11 @@ export async function pageDriver(request: PageRequest): Promise<PageResult> {
       await wait(
         () =>
           normalized(value(title())) === normalized(snapshot.title) &&
-          normalized(value(editor())).length > 0,
+          (normalized(value(editor())).length > 0 ||
+            !!editor()?.querySelector("img") ||
+            (request.channel === "xiaohongshu:note" &&
+              !content.text.trim() &&
+              snapshot.imageIds.length > 0)),
       );
       if (platform === "cnblogs" && snapshot.metadata.summary) {
         const summary = first(["textarea#summary"]);

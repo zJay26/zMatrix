@@ -78,6 +78,20 @@ export function DistributeDialog({
   const [conversions, setConversions] = useState<Record<string, string[]>>({});
   const sharedEditor = useRef<MetadataHandle>(null);
   const platformEditor = useRef<MetadataHandle>(null);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (
+        draft.saveQueue.status.pending ||
+        sharedEditor.current?.hasPending() ||
+        platformEditor.current?.hasPending()
+      ) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [draft.saveQueue]);
   const tasks = useLiveQuery(() => db.tasks.toArray(), [], []);
   const posts = useLiveQuery(
     () => db.posts.where("articleId").equals(article.id).toArray(),
@@ -433,6 +447,55 @@ export function DistributeDialog({
         </aside>
         <section className="distribute-main">
           {error && <Alert tone="danger">{error}</Alert>}
+          {draft.saveStatus.error && (
+            <Alert tone="danger">
+              <p>{draft.saveStatus.error}</p>
+              <div className="button-row">
+                <button
+                  disabled={!!busy}
+                  onClick={() => {
+                    commitFields();
+                    void draft.saveQueue.retry().then((saved) => {
+                      if (saved) setError("");
+                    });
+                  }}
+                >
+                  重试保存
+                </button>
+                {onFlush ? (
+                  <button
+                    disabled={!!busy}
+                    onClick={() => {
+                      commitFields();
+                      onClose();
+                    }}
+                  >
+                    返回编辑器处理
+                  </button>
+                ) : (
+                  <button
+                    disabled={!!busy}
+                    onClick={() => {
+                      commitFields();
+                      setBusy("copy");
+                      void draft
+                        .saveCopy()
+                        .then(() => {
+                          notify(
+                            "当前编辑已另存为新稿，可在内容库中继续编辑。",
+                          );
+                          onClose();
+                        })
+                        .catch((e) => setError(messageOf(e)))
+                        .finally(() => setBusy(""));
+                    }}
+                  >
+                    另存为新稿
+                  </button>
+                )}
+              </div>
+            </Alert>
+          )}
           {!isExtension() && (
             <Alert tone="info">
               这是本地界面预览：可以检查和排队，实际填入平台需要在 Edge

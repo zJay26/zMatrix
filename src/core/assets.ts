@@ -67,6 +67,15 @@ export async function wireAsset(asset: Asset): Promise<WireAsset> {
     dataUrl: await blobDataUrl(asset.blob),
   };
 }
+export async function loadWireAssets(ids: string[], database = db) {
+  const assets = await database.assets.bulkGet([...new Set(ids)]);
+  return Promise.all(
+    assets.map((asset) => {
+      if (!asset) throw new Error("有图片缺失，请先补齐素材。");
+      return wireAsset(asset);
+    }),
+  );
+}
 export function downloadBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

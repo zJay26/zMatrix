@@ -3,6 +3,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { db, saveArticle, saveVariant } from "../core/db";
 import { SaveQueue } from "../core/autosave";
 import { removeVariant } from "../core/cleanup";
+import { copyDraft } from "../core/library";
 import {
   clearOverride,
   newVariant,
@@ -80,6 +81,21 @@ export function useDraft(initial: Article, isNew = false) {
     localRef.current[id] ??
     storedRef.current.find((v) => v.channel === id) ??
     newVariant(articleRef.current, id);
+  const saveCopy = async () => {
+    const master = articleRef.current;
+    const local = localRef.current;
+    const all = {
+      ...Object.fromEntries(storedRef.current.map((v) => [v.channel, v])),
+      ...local,
+    };
+    const copy = await copyDraft(master, Object.values(all));
+    if (articleRef.current !== master || localRef.current !== local)
+      throw new Error(
+        "副本已保存到内容库。另存期间又有新的编辑，请再次另存以保留最新内容。",
+      );
+    saveQueue.discard();
+    return copy;
+  };
   const contentOf = (target: DraftTarget) =>
     resolveContent(
       articleRef.current,
@@ -150,7 +166,7 @@ export function useDraft(initial: Article, isNew = false) {
   return {
     article,
     articleRef,
-    localRef,
+    saveCopy,
     variants,
     ready: !!storedQuery,
     saved: !!committedArticle.current,

@@ -7,13 +7,7 @@ import {
   patchTask,
   recoverTask,
 } from "../core/tasks";
-import {
-  messageOf,
-  uid,
-  type ChannelId,
-  type Task,
-  channelIds,
-} from "../core/model";
+import { messageOf, uid, type Task, channelIds } from "../core/model";
 import { refreshPost } from "../core/collection";
 import { z } from "zod";
 import { MANUAL_PUBLISH_PROTOCOL } from "../core/commands";
@@ -22,6 +16,7 @@ import {
   clearInstallation,
   getInstallation,
   patchInstallation,
+  type Installation,
   verifyInstalledResources,
 } from "../core/installation-state";
 import {
@@ -50,7 +45,7 @@ const command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("finishUpdate"), id: z.string().uuid() }),
   z.object({
     type: z.literal("run"),
-    ids: z.array(z.string()).max(100),
+    ids: z.array(z.string()),
     manualPublishProtocol: z.literal(MANUAL_PUBLISH_PROTOCOL),
   }),
   z.object({ type: z.literal("pause") }),
@@ -94,13 +89,28 @@ export default defineBackground(() => {
   let activeCalls = 0;
   let updateStarting = false;
   let pauseRequested = false;
+  async function verifyUpdateFiles(record: Installation) {
+    try {
+      await verifyInstalledResources(record, (path) =>
+        chrome.runtime.getURL(path),
+      );
+    } catch (error) {
+      await patchInstallation(record.id, {
+        stage: "recovery",
+        error: messageOf(error),
+      });
+      throw error;
+    }
+  }
   async function finishInstalledUpdate() {
     const record = await getInstallation();
-    if (!record || chrome.runtime.getManifest().version !== record.to)
+    if (
+      !record ||
+      record.stage === "recovery" ||
+      chrome.runtime.getManifest().version !== record.to
+    )
       return false;
-    await verifyInstalledResources(record, (path) =>
-      chrome.runtime.getURL(path),
-    );
+    await verifyUpdateFiles(record);
     await clearInstallation(record.id, {
       version: record.to,
       backup: record.backup,
@@ -125,11 +135,17 @@ export default defineBackground(() => {
         await patchInstallation(record.id, { error: messageOf(error) });
     }
     if (await getInstallation()) return;
-    const tasks = await db.tasks.toArray();
-    for (const task of tasks) {
-      const recovered = recoverTask(task);
-      if (recovered !== task) await db.tasks.put(recovered);
-    }
+    await db.transaction("rw", db.tasks, db.meta, async () => {
+      await db.meta.delete("refreshRunning");
+      const interrupted = await db.tasks
+        .where("state")
+        .anyOf("preparing", "submitting", "verifying")
+        .toArray();
+      if (interrupted.length) {
+        await db.tasks.bulkPut(interrupted.map(recoverTask));
+        await changed();
+      }
+    });
   })();
   chrome.action.onClicked.addListener(async () => {
     const url = chrome.runtime.getURL("/workbench.html");
@@ -315,9 +331,7 @@ export default defineBackground(() => {
         if (await finishInstalledUpdate()) return { ok: true };
         if (record.stage !== "ready")
           throw new Error("安装尚未完成，请先恢复。");
-        await verifyInstalledResources(record, (path) =>
-          chrome.runtime.getURL(path),
-        );
+        await verifyUpdateFiles(record);
         setTimeout(() => chrome.runtime.reload(), 200);
         return { ok: true };
       }
@@ -380,9 +394,12 @@ export default defineBackground(() => {
           if (running || collectionRunning)
             return { ok: false, error: "已有任务运行，稍后再刷新。" };
           collectionRunning = true;
-          await db.meta.put({ key: "refreshRunning", value: true });
           void (async () => {
             try {
+              await db.transaction("rw", db.meta, async () => {
+                await db.meta.delete("collectionError");
+                await db.meta.put({ key: "refreshRunning", value: true });
+              });
               const posts = request.postId
                 ? [await db.posts.get(request.postId)]
                 : await db.posts.toArray();
@@ -390,16 +407,19 @@ export default defineBackground(() => {
                 if (post)
                   await refreshPost(post, request.cursor, !!request.cursor);
               }
+            } catch (error) {
+              await db.meta.put({
+                key: "collectionError",
+                value: messageOf(error),
+              });
             } finally {
-              collectionRunning = false;
-              await db.meta.put({ key: "refreshRunning", value: false });
+              try {
+                await db.meta.delete("refreshRunning");
+              } finally {
+                collectionRunning = false;
+              }
             }
-          })().catch(async (error) => {
-            await db.meta.put({
-              key: "collectionError",
-              value: messageOf(error),
-            });
-          });
+          })().catch(console.error);
           return { ok: true };
         }
         return { ok: false, error: "未处理的请求" };

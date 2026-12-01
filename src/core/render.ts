@@ -8,8 +8,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeStringify from "rehype-stringify";
 import type { Root, RootContent } from "mdast";
 import { db, type WorkbenchDB } from "./db";
-import { assetIdsIn, wireAsset } from "./assets";
-import { addAsset } from "./assets";
+import { addAsset, assetIdsIn, loadWireAssets, wireAsset } from "./assets";
 import { channelFor } from "../platforms/catalog";
 import type {
   Article,
@@ -17,7 +16,6 @@ import type {
   PreparedContent,
   Snapshot,
   Variant,
-  WireAsset,
 } from "./model";
 import { resolveContent, resolveMetadata } from "./variants";
 
@@ -128,7 +126,7 @@ type SpecialNode = RootContent & {
   lang?: string;
   value?: string;
 };
-export function conversionRanges(markdown: string, snapshot: Snapshot) {
+function conversionPlan(markdown: string, snapshot: Snapshot) {
   const channel = channelFor(snapshot.channel);
   const tree = unified()
     .use(remarkParse)
@@ -136,7 +134,14 @@ export function conversionRanges(markdown: string, snapshot: Snapshot) {
     .use(remarkMath)
     .parse(markdown) as Root;
   const ranges: { start: number; end: number; label: string }[] = [];
+  const definitions: string[] = [];
   const visit = (node: SpecialNode) => {
+    if (node.type === "definition" && node.position) {
+      definitions.push(
+        markdown.slice(node.position.start.offset, node.position.end.offset),
+      );
+      return;
+    }
     const label =
       (node.type === "math" || node.type === "inlineMath") && !channel.math
         ? "公式"
@@ -160,7 +165,18 @@ export function conversionRanges(markdown: string, snapshot: Snapshot) {
     for (const child of node.children ?? []) visit(child);
   };
   for (const node of tree.children) visit(node as SpecialNode);
-  return ranges;
+  return { ranges, definitions };
+}
+export function conversionRanges(markdown: string, snapshot: Snapshot) {
+  return conversionPlan(markdown, snapshot).ranges;
+}
+function checkImages(element: ParentNode) {
+  for (const image of element.querySelectorAll("img")) {
+    if (!image.getAttribute("src")?.startsWith("data:image/"))
+      throw new Error(
+        "稿件包含外链图片或未导入的图片，请先导入图片并替换引用，避免发布后失效。",
+      );
+  }
 }
 export async function prepareContent(
   snapshot: Snapshot,
@@ -169,39 +185,46 @@ export async function prepareContent(
 ): Promise<PreparedContent> {
   let markdown = snapshot.markdown;
   const warnings: string[] = [];
-  const generated: WireAsset[] = [];
-  for (const range of conversionRanges(markdown, snapshot).sort(
-    (a, b) => b.start - a.start,
-  )) {
+  const attachments = [
+    ...snapshot.imageIds,
+    ...(snapshot.metadata.coverId ? [snapshot.metadata.coverId] : []),
+  ];
+  const original = await loadWireAssets(
+    [...assetIdsIn(markdown), ...attachments],
+    database,
+  );
+  const byId = new Map(original.map((asset) => [asset.id, asset]));
+  const urls = new Map(original.map((asset) => [asset.id, asset.dataUrl]));
+  const { ranges, definitions } = conversionPlan(markdown, snapshot);
+  const element = document.createElement("template");
+  for (const range of ranges.reverse()) {
     const segment = markdown.slice(range.start, range.end);
-    const html = await renderMarkdown(segment);
+    const html = await renderMarkdown(
+      [segment, ...definitions].join("\n\n"),
+      urls,
+    );
+    element.innerHTML = html;
+    checkImages(element.content);
     const asset = await addAsset(
       new File([await makeImage(html)], `${range.label}.png`, {
         type: "image/png",
       }),
       database,
     );
-    generated.push(await wireAsset(asset));
+    if (!byId.has(asset.id)) {
+      const wire = await wireAsset(asset);
+      byId.set(asset.id, wire);
+      urls.set(asset.id, wire.dataUrl);
+    }
     markdown =
       markdown.slice(0, range.start) +
       `![${range.label}](asset://${asset.id})` +
       markdown.slice(range.end);
     warnings.unshift(`${range.label}将以图片发布，原始源码仍保留在稿件中。`);
   }
-  const ids = [
-    ...new Set([
-      ...assetIdsIn(markdown),
-      ...snapshot.imageIds,
-      ...(snapshot.metadata.coverId ? [snapshot.metadata.coverId] : []),
-    ]),
-  ];
-  const assets: WireAsset[] = [];
-  for (const id of ids) {
-    const asset = await database.assets.get(id);
-    if (!asset) throw new Error("有图片缺失，请补齐素材再发布。");
-    assets.push(await wireAsset(asset));
-  }
-  const urls = new Map(assets.map((a) => [a.id, a.dataUrl]));
+  const assets = [...new Set([...assetIdsIn(markdown), ...attachments])].map(
+    (id) => byId.get(id)!,
+  );
   if (
     snapshot.channel.startsWith("xiaohongshu:") &&
     assets.some((a) => a.type === "image/gif")
@@ -209,14 +232,10 @@ export async function prepareContent(
     throw new Error(
       "小红书网页上传不支持 GIF，请改用 PNG、JPEG 或 WebP 素材。",
     );
-  let html = await renderMarkdown(markdown, urls);
-  if (/<img[^>]+src="https?:/i.test(html))
-    throw new Error(
-      "稿件包含外链图片，请先导入图片并替换引用，避免发布后失效。",
-    );
-  const element = document.createElement("div");
+  const html = await renderMarkdown(markdown, urls);
   element.innerHTML = html;
-  const text = element.textContent ?? "";
+  checkImages(element.content);
+  const text = element.content.textContent ?? "";
   return { markdown, html, text, assets, warnings: [...new Set(warnings)] };
 }
 export function preflight(
@@ -234,8 +253,13 @@ export function preflight(
     (titleLength < 5 || titleLength > 100)
   )
     errors.push("CSDN 标题需要 5 至 100 个字符");
-  if (!snapshot.markdown.trim() && !snapshot.imageIds.length)
-    errors.push("请填写正文或添加图片");
+  if (
+    !snapshot.markdown.trim() &&
+    (channel.format !== "images" || !snapshot.imageIds.length)
+  )
+    errors.push(
+      channel.format === "images" ? "请填写正文或添加图片" : "请填写正文",
+    );
   if (
     snapshot.metadata.coverId &&
     !/^[a-f0-9]{64}$/.test(snapshot.metadata.coverId)

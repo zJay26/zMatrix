@@ -80,6 +80,15 @@ beforeEach(async () => {
 });
 
 describe("队列核实与清理协调", () => {
+  it("后台重启清除中断的刷新状态并只恢复执行中的任务", async () => {
+    const [task] = await enqueue([await fixture(undefined, db)], "fill", db);
+    await db.tasks.update(task!.id, { state: "preparing", tabId: 0 });
+    await db.meta.put({ key: "refreshRunning", value: true });
+    (startBackground as unknown as () => void)();
+    await call({ type: "pause" });
+    expect(await db.meta.get("refreshRunning")).toBeUndefined();
+    expect((await db.tasks.get(task!.id))?.state).toBe("uncertain");
+  });
   it("核实过程中禁止清理，结果不明确时恢复原等待状态", async () => {
     const [task] = await enqueue([await fixture(undefined, db)], "publish", db);
     await patchTask(task!.id, { state: "awaiting_publish", tabId: 123 });
@@ -228,6 +237,7 @@ describe("更新的后台协调", () => {
       expect((await getInstallation())?.error).toContain("校验"),
     );
     expect(await db.meta.get("extensionUpdateResult")).toBeUndefined();
+    expect((await getInstallation())?.stage).toBe("recovery");
     expect(chrome.tabs.create).not.toHaveBeenCalled();
   });
 });

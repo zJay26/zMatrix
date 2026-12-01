@@ -17,6 +17,7 @@ import {
 } from "../platforms/catalog";
 import { registerPost, updateRegistration } from "../core/collection";
 import { removePosts } from "../core/cleanup";
+import { isExtension } from "../platforms/browser-adapter";
 import {
   platformIds,
   messageOf,
@@ -64,6 +65,7 @@ export function DataPage() {
   const sync = useLiveQuery(() => db.commentSync.toArray(), [], []);
   const articles = useLiveQuery(() => db.articles.toArray(), [], []);
   const refreshing = useLiveQuery(() => db.meta.get("refreshRunning"));
+  const collectionError = useLiveQuery(() => db.meta.get("collectionError"));
   const [platform, setPlatform] = useState("all");
   const [articleFilter, setArticleFilter] = useState("all");
   const [unread, setUnread] = useState(false);
@@ -77,6 +79,12 @@ export function DataPage() {
   const [articleId, setArticleId] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const articlesById = new Map(
+    articles.map((article) => [article.id, article]),
+  );
+  const postsById = new Map(posts.map((post) => [post.id, post]));
+  const metricsByPost = new Map(metrics.map((row) => [row.postId, row]));
+  const syncByPost = new Map(sync.map((row) => [row.postId, row]));
   const visiblePosts = posts.filter(
     (p) =>
       (platform === "all" || p.channel.startsWith(platform + ":")) &&
@@ -88,16 +96,19 @@ export function DataPage() {
   );
   const unreadCount = comments.filter((c) => !c.readAt).length;
   // The same article on several platforms is read as one row group.
-  const groups: { key: string; title: string; posts: RemotePost[] }[] = [];
+  const groups = new Map<
+    string,
+    { key: string; title: string; posts: RemotePost[] }
+  >();
   for (const post of visiblePosts) {
     const article = post.articleId
-      ? articles.find((a) => a.id === post.articleId)
+      ? articlesById.get(post.articleId)
       : undefined;
-    const key = article?.id ?? post.id;
-    const group = groups.find((item) => item.key === key);
+    const key = article ? `article/${article.id}` : `post/${post.id}`;
+    const group = groups.get(key);
     if (group) group.posts.push(post);
     else
-      groups.push({
+      groups.set(key, {
         key,
         title: article ? untitled(article.title) : post.title,
         posts: [post],
@@ -108,9 +119,9 @@ export function DataPage() {
     let value = 0;
     let reported = 0;
     for (const post of list) {
-      const own = (
-        metrics.find((m) => m.postId === post.id)?.values ?? []
-      ).filter((metric) => keys.includes(metric.key));
+      const own = (metricsByPost.get(post.id)?.values ?? []).filter((metric) =>
+        keys.includes(metric.key),
+      );
       if (own.length) reported++;
       for (const metric of own) value += metric.value;
     }
@@ -131,12 +142,18 @@ export function DataPage() {
       if (!title.trim()) throw new Error("请填写文章标题");
       if (editingId)
         await updateRegistration(editingId, title, articleId || undefined);
-      else
-        await registerPost(url, title.trim(), channel, articleId || undefined);
+      else {
+        const post = await registerPost(
+          url,
+          title.trim(),
+          channel,
+          articleId || undefined,
+        );
+        if (isExtension()) void refresh(post.id);
+      }
       setShowRegister(false);
       setUrl("");
       setTitle("");
-      void refresh();
     } catch (e) {
       setError(messageOf(e));
     } finally {
@@ -189,6 +206,9 @@ export function DataPage() {
         </div>
       </div>
       {error && !showRegister && <Alert tone="danger">{error}</Alert>}
+      {!!collectionError?.value && (
+        <Alert tone="danger">{String(collectionError.value)}</Alert>
+      )}
       {!!posts.length && (
         <div className="stat-grid">
           {totals.map((total) => {
@@ -258,7 +278,9 @@ export function DataPage() {
                 仅未读
               </label>
               <button
-                onClick={() => void markAll()}
+                onClick={() =>
+                  void markAll().catch((e) => setError(messageOf(e)))
+                }
                 disabled={!visibleComments.some((c) => !c.readAt)}
               >
                 <CheckCheck size={16} />
@@ -302,7 +324,7 @@ export function DataPage() {
               <span className="muted">{visiblePosts.length} 篇</span>
             </summary>
             {visiblePosts.map((post) => {
-              const info = sync.find((s) => s.postId === post.id);
+              const info = syncByPost.get(post.id);
               return (
                 <div key={post.id}>
                   <PlatformPill id={post.channel} />
@@ -331,7 +353,7 @@ export function DataPage() {
           ) : (
             <div className="comments-list">
               {visibleComments.map((comment) => {
-                const post = posts.find((p) => p.id === comment.postId)!;
+                const post = postsById.get(comment.postId)!;
                 return (
                   <article
                     className={`comment-card ${comment.readAt ? "read" : ""}`}
@@ -386,12 +408,19 @@ export function DataPage() {
         </>
       ) : (
         <div className="metrics-list">
-          {groups.map((group) => (
+          {Array.from(groups.values(), (group) => (
             <article key={group.key} className="metrics-card">
               <header>
                 <h3>{group.title}</h3>
                 <span className="muted">
-                  {group.posts.length} 个平台
+                  {
+                    new Set(
+                      group.posts.map(
+                        (post) => channelFor(post.channel).platform,
+                      ),
+                    ).size
+                  }{" "}
+                  个平台
                   {totals
                     .map((total) => {
                       const result = sum(group.posts, total.keys);
@@ -403,7 +432,7 @@ export function DataPage() {
                 </span>
               </header>
               {group.posts.map((post) => {
-                const data = metrics.find((m) => m.postId === post.id);
+                const data = metricsByPost.get(post.id);
                 return (
                   <div className="metrics-row" key={post.id}>
                     <input

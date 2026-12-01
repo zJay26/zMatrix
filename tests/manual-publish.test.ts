@@ -5,6 +5,44 @@ import { fixture } from "./helpers";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("手动发布交接", () => {
+  it("读取指标时核对登记标识，临时标签页加载失败也会关闭", async () => {
+    const tabs = {
+      create: vi.fn(async () => ({ id: 8 })),
+      get: vi.fn().mockRejectedValue(new Error("加载失败")),
+      remove: vi.fn(async () => {}),
+    };
+    const executeScript = vi
+      .fn()
+      .mockResolvedValue([
+        { result: { ok: true, url: "https://juejin.cn/post/99", metrics: [] } },
+      ]);
+    vi.stubGlobal("chrome", {
+      runtime: { id: "extension" },
+      permissions: { contains: async () => true },
+      tabs,
+      scripting: { executeScript },
+    });
+    const adapter = adapterFor("juejin:article");
+    const post = {
+      id: "post",
+      channel: "juejin:article",
+      remoteId: "42",
+      url: "https://juejin.cn/post/42",
+      title: "测试",
+      status: "published",
+      registeredAt: 1,
+      updatedAt: 1,
+    } as const;
+    await expect(adapter.fetchMetrics(post)).rejects.toThrow("加载失败");
+    expect(tabs.remove).toHaveBeenCalledWith(8);
+    tabs.get.mockResolvedValue({ status: "complete" });
+    await expect(adapter.fetchMetrics(post)).rejects.toThrow("其他文章");
+    expect(tabs.remove).toHaveBeenCalledTimes(2);
+    await expect(
+      adapter.fetchMetrics({ ...post, remoteId: "7" }),
+    ).rejects.toThrow("重新登记");
+    expect(tabs.create).toHaveBeenCalledTimes(2);
+  });
   it.each([
     "zhihu:article",
     "juejin:article",

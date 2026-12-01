@@ -134,9 +134,13 @@ describe("版本选择与下载入口", () => {
     ["1.0.0", "1.0.0-rc.1", 1],
     ["1.0.0-alpha", "1.0.0-alpha.1", -1],
     ["1.0.0+build1", "1.0.0+build2", 0],
+    ["1.0.0-beta.9007199254740993", "1.0.0-beta.9007199254740992", 1],
   ])("按版本语义比较 %s 和 %s", (a, b, result) =>
     expect(compareVersions(a, b)).toBe(result),
   );
+  it.each(["1.0.0-01", "1.0.0+build..2"])("忽略不合法的发布标签 %s", (tag) => {
+    expect(latestRelease([release(tag)], true)).toBeUndefined();
+  });
   it("适配当前数字版本号的 GitHub 预发布标记，不误将源码包当成扩展", () => {
     const preview = release("0.3.0", true);
     preview.assets.unshift({
@@ -202,6 +206,37 @@ describe("版本选择与下载入口", () => {
 });
 
 describe("自动检测与用户选择", () => {
+  it("较早的慢响应不能覆盖已接管租约的新结果", async () => {
+    const db = database();
+    let finish!: (value: Response) => void;
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const slow = checkForUpdates({ database: db, fetcher, now: 1000 });
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    await checkForUpdates({
+      database: db,
+      fetcher: network([release("0.5.0")]),
+      now: 32000,
+    });
+    finish(response([release("0.3.0")]));
+    expect((await slow).release?.version).toBe("0.5.0");
+    expect((await getUpdateState(db)).attemptedAt).toBe(32000);
+  });
+  it("请求期间切换正式版频道会使用最新选择", async () => {
+    const db = database();
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => {
+      await savePreferences({ includePrereleases: false }, db);
+      return response([release("0.3.0", true), release("0.2.0")]);
+    });
+    expect(await checkForUpdates({ database: db, fetcher })).toMatchObject({
+      includePrereleases: false,
+      release: { version: "0.2.0" },
+    });
+  });
   it("只请求版本元数据，不请求下载地址；六小时内不重复自动检查", async () => {
     const db = database(),
       fetcher = network();

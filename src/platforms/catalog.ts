@@ -207,7 +207,8 @@ export function parseRemoteUrl(
       : "xiaohongshu:note";
   }
   if (u.hostname === "linux.do") {
-    id = u.pathname.match(/^\/t\/(?:[^/]+\/)?(\d+)(?:\/\d+)?\/?$/)?.[1];
+    id = (u.pathname.match(/^\/t\/(\d+)(?:\/\d+)?\/?$/) ??
+      u.pathname.match(/^\/t\/[^/]+\/(\d+)(?:\/\d+)?\/?$/))?.[1];
     channel = "linuxdo:topic";
   }
   if (!channel || !id || (expected && expected !== channel))

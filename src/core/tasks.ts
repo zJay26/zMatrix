@@ -26,12 +26,9 @@ export const stateNames: Record<TaskState, string> = {
   uncertain: "结果待核实",
   cancelled: "已取消",
 };
-export const terminalStates: TaskState[] = [
-  "draft_saved",
-  "published",
-  "cancelled",
-];
-export function hasRemoteActivity(task: Task) {
+export function hasRemoteActivity(
+  task: Pick<Task, "tabId" | "remoteId" | "remoteUrl" | "events">,
+) {
   return (
     task.tabId !== undefined ||
     !!task.remoteId ||
@@ -107,7 +104,7 @@ export async function removeTasks(
 export function recoverTask(task: Task): Task {
   if (!["preparing", "submitting", "verifying"].includes(task.state))
     return task;
-  const ambiguous = task.state !== "preparing" || !!task.tabId;
+  const ambiguous = task.state !== "preparing" || hasRemoteActivity(task);
   return {
     ...task,
     state: ambiguous ? "uncertain" : "paused",
@@ -147,8 +144,7 @@ export function duplicateReason(
       (e) =>
         e.snapshot.fingerprint === candidate.snapshot.fingerprint &&
         e.channel === candidate.channel &&
-        (!["cancelled", "failed"].includes(e.state) ||
-          hasRemoteActivity(e as Task)),
+        (!["cancelled", "failed"].includes(e.state) || hasRemoteActivity(e)),
     )
   )
     return "相同版本已有任务。请先查看任务记录，避免重复填入。";
@@ -218,8 +214,8 @@ export async function claimTask(
       const recorded = (
         await database.taskReceipts.bulkGet(receiptKeys(task))
       ).some(Boolean);
-      const previouslyStarted =
-        task.mode !== "fill" &&
+      const duplicate =
+        recorded ||
         (await database.tasks
           .filter(
             (other) =>
@@ -230,7 +226,7 @@ export async function claimTask(
               (other.state !== "cancelled" || hasRemoteActivity(other)),
           )
           .first());
-      if (recorded || previouslyStarted) {
+      if (duplicate) {
         await database.tasks.update(id, {
           state: "cancelled",
           step: "相同版本已有防重记录，已取消重复任务",

@@ -1,14 +1,15 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate";
 import { database, fixture, imageFile } from "./helpers";
-import { addAsset } from "../src/core/assets";
+import { addAsset, wireAsset } from "../src/core/assets";
 import {
   exportBackup,
   inspectBackup,
   restoreBackup,
   directoryBackup,
 } from "../src/core/backup";
-import { enqueue } from "../src/core/tasks";
+import { canStart, enqueue } from "../src/core/tasks";
+import { changed } from "../src/core/db";
 import { mergeCommentPage, registerPost } from "../src/core/collection";
 import type { RemotePost } from "../src/core/model";
 const source = database(),
@@ -42,6 +43,123 @@ async function mutateBackup(
   return new Blob([zipSync(files) as Uint8Array<ArrayBuffer>]);
 }
 describe("备份恢复", () => {
+  it("任务共用的图片只备份一次，恢复后仍可用于上传", async () => {
+    const asset = await addAsset(imageFile(), source);
+    const wire = await wireAsset(asset);
+    for (const channel of ["zhihu:article", "csdn:article"] as const) {
+      const item = await fixture(channel, source);
+      await enqueue(
+        [{ ...item, prepared: { ...item.prepared, assets: [wire] } }],
+        "fill",
+        source,
+      );
+    }
+    const backup = await exportBackup(source);
+    const files = unzipSync(new Uint8Array(await backup.arrayBuffer()));
+    expect(strFromU8(files["manifest.json"]!)).not.toContain(wire.dataUrl);
+    expect(files[`assets/${asset.id}`]).toHaveLength(asset.blob.size);
+    await restoreBackup(backup, target);
+    const restored = await target.tasks.toArray();
+    expect(restored).toHaveLength(2);
+    for (const task of restored) expect(task.prepared.assets).toEqual([wire]);
+  });
+  it("并发自动备份只轮换一次，同毫秒的后续修改仍需备份", async () => {
+    let previous = Promise.resolve();
+    const locks = {
+      request: vi.fn((_key: string, write: () => Promise<void>) => {
+        const current = previous.then(write);
+        previous = current.catch(() => {});
+        return current;
+      }),
+    };
+    vi.stubGlobal(
+      "navigator",
+      Object.create(navigator, { locks: { value: locks } }),
+    );
+    const handle = {
+      queryPermission: vi.fn(async () => "granted"),
+      getFileHandle: async (_: string, options?: { create: boolean }) => {
+        if (!options?.create) throw new DOMException("absent", "NotFoundError");
+        return {
+          createWritable: async () => ({
+            write: async () => {},
+            close: async () => {},
+          }),
+        };
+      },
+    };
+    const time = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 1));
+    try {
+      const directory = handle as unknown as FileSystemDirectoryHandle;
+      await changed(source);
+      await Promise.all([
+        directoryBackup(directory, source, true),
+        directoryBackup(directory, source, true),
+      ]);
+      expect(locks.request.mock.calls.map(([key]) => key)).toEqual([
+        `${source.name}-folder-backup`,
+        `${source.name}-folder-backup`,
+      ]);
+      expect(handle.queryPermission).toHaveBeenCalledTimes(1);
+      await changed(source);
+      await directoryBackup(directory, source, true);
+      expect(handle.queryPermission).toHaveBeenCalledTimes(2);
+    } finally {
+      time.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+  it("旧任务只有标签页作为远端活动证据时，恢复后仍禁止重复执行", async () => {
+    const [task] = await enqueue(
+      [await fixture(undefined, source)],
+      "fill",
+      source,
+    );
+    await source.tasks.update(task!.id, { state: "failed", tabId: 0 });
+    await restoreBackup(await exportBackup(source), target);
+    const restored = (await target.tasks.get(task!.id))!;
+    expect(restored.tabId).toBeUndefined();
+    expect(restored.state).toBe("uncertain");
+    expect(canStart(restored)).toBe(false);
+  });
+  it("备份与本地文章 ID 冲突时按远端文章映射缓存，重复恢复不增加记录", async () => {
+    await source.posts.add(post);
+    await mergeCommentPage(
+      post,
+      {
+        comments: [
+          {
+            remoteId: "c",
+            author: "读者",
+            body: "评论",
+            publishedAt: "今天",
+            url: post.url,
+          },
+        ],
+        scope: "本页",
+        complete: false,
+      },
+      source,
+    );
+    await target.posts.add({
+      ...post,
+      remoteId: "456",
+      url: "https://blog.csdn.net/me/article/details/456",
+    });
+    const backup = await exportBackup(source);
+    await restoreBackup(backup, target);
+    const restored = await target.posts
+      .where("[channel+remoteId]")
+      .equals([post.channel, post.remoteId])
+      .first();
+    expect(restored?.id).toBeDefined();
+    expect(restored?.id).not.toBe(post.id);
+    expect(await target.comments.get(`${restored!.id}/c`)).toBeDefined();
+    expect(await target.comments.get(`${post.id}/c`)).toBeUndefined();
+    const beforeRepeat = await target.meta.get("dataChangedAt");
+    expect(await restoreBackup(backup, target)).toBe(0);
+    expect(await target.meta.get("dataChangedAt")).toEqual(beforeRepeat);
+  });
   it("更名后的自动备份保留旧版最近备份，并写入新的有效备份", async () => {
     const f = await fixture(undefined, source);
     await source.articles.put(f.article);

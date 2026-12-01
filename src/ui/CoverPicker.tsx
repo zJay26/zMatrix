@@ -47,7 +47,13 @@ export function CoverPicker({
   inherited?: string;
   onChange: (coverId: string | undefined) => void;
 }) {
-  const ids = [...new Set([...imageIds, ...(inherited ? [inherited] : [])])];
+  const ids = [
+    ...new Set([
+      ...imageIds,
+      ...(value ? [value] : []),
+      ...(inherited ? [inherited] : []),
+    ]),
+  ];
   const assets = useLiveQuery(
     () => db.assets.bulkGet(ids),
     [ids.join(",")],

@@ -1,27 +1,24 @@
 import { unzipSync, strToU8, strFromU8 } from "fflate";
 import { zipFiles } from "./archive";
 import { z } from "zod";
-import { db, changed, type WorkbenchDB } from "./db";
+import { db, changed, getMeta, type WorkbenchDB } from "./db";
 import {
   channelIds,
   taskStates,
-  type Article,
   type Asset,
-  type Comment,
-  type CommentSync,
-  type Metrics,
-  type RemotePost,
-  type Task,
-  type Variant,
+  type WireAsset,
+  uid,
 } from "./model";
 import { sha256 } from "./variants";
-import { recoverTask } from "./tasks";
+import { hasRemoteActivity, recoverTask } from "./tasks";
 import type { Table } from "dexie";
 import { assetIdsIn, wireAsset } from "./assets";
 import { channelFor } from "../platforms/catalog";
 import { sanitizePreparedHtml } from "./sanitize";
 
 const text = z.string();
+const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
+const MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
 const timestamp = z.number().finite().nonnegative();
 const id = z.string().min(1);
 const channel = z.enum(channelIds);
@@ -209,10 +206,6 @@ export async function exportBackup(
   );
   onSnapshot?.(records.changedAt);
   const files: Record<string, Uint8Array> = {};
-  for (const asset of records.assets)
-    files[`assets/${asset.id}`] = new Uint8Array(
-      await asset.blob.arrayBuffer(),
-    );
   files["manifest.json"] = strToU8(
     JSON.stringify({
       format: "tonggao-backup",
@@ -220,18 +213,47 @@ export async function exportBackup(
       createdAt: Date.now(),
       ...records,
       assets: records.assets.map(({ blob, ...asset }) => asset),
+      // Every v1 reader rebuilds wire assets from their checked image files.
+      // Keep the v1 string field without repeating the image in every task.
+      tasks: records.tasks.map((task) => ({
+        ...task,
+        prepared: {
+          ...task.prepared,
+          assets: task.prepared.assets.map((asset) => ({
+            ...asset,
+            dataUrl: "",
+          })),
+        },
+      })),
     }),
   );
-  return zipFiles(files);
+  const size = records.assets.reduce(
+    (total, asset) => total + asset.blob.size,
+    files["manifest.json"].length,
+  );
+  if (size > MAX_UNPACKED_BYTES)
+    throw new Error(
+      "备份内容超过当前恢复器的 512 MB 限制，请先导出稿件或清理不需要的素材与任务。",
+    );
+  for (const asset of records.assets)
+    files[`assets/${asset.id}`] = new Uint8Array(
+      await asset.blob.arrayBuffer(),
+    );
+  const backup = await zipFiles(files);
+  if (backup.size > MAX_BACKUP_BYTES)
+    throw new Error(
+      "压缩后的备份超过当前恢复器的 200 MB 限制，请先导出稿件或清理不需要的素材与任务。",
+    );
+  return backup;
 }
 export async function inspectBackup(blob: Blob) {
-  if (blob.size > 200 * 1024 * 1024)
+  if (blob.size > MAX_BACKUP_BYTES)
     throw new Error("备份文件超过 200 MB，当前恢复器不接受该大小。");
   let size = 0;
   const files = unzipSync(new Uint8Array(await blob.arrayBuffer()), {
     filter: (entry) => {
       size += entry.originalSize;
-      if (size > 512 * 1024 * 1024)
+      if (size > MAX_UNPACKED_BYTES)
         throw new Error("备份解压后超过安全容量限制。");
       return (
         entry.name === "manifest.json" ||
@@ -248,16 +270,17 @@ export async function inspectBackup(blob: Blob) {
     throw new Error("备份结构不合法或版本不受支持，现有数据没有修改。");
   const data = parsed.data;
   const assets: Asset[] = [];
-  const seen = new Set<string>();
+  const byId = new Map<string, Asset>();
   for (const asset of data.assets) {
     const bytes = files[`assets/${asset.id}`];
     if (!bytes || (await sha256(bytes.slice().buffer)) !== asset.id)
       throw new Error(`素材损坏或缺失：${asset.name}`);
-    assets.push({
+    const stored = {
       ...asset,
       blob: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: asset.type }),
-    });
-    seen.add(asset.id);
+    };
+    assets.push(stored);
+    byId.set(asset.id, stored);
   }
   const referenced = [
     ...data.articles.flatMap((a) => [
@@ -289,7 +312,7 @@ export async function inspectBackup(blob: Blob) {
         : [],
     ),
   ];
-  if (referenced.some((ref) => !seen.has(ref)))
+  if (referenced.some((ref) => !byId.has(ref)))
     throw new Error("备份存在未包含的素材引用。");
   for (const list of [
     data.articles,
@@ -336,6 +359,7 @@ export async function inspectBackup(blob: Blob) {
     if (!post) throw new Error("备份包含未关联文章的数据记录。");
     assertUrl("sourceUrl" in item ? item.sourceUrl : item.url, post.channel);
   }
+  const wireAssets = new Map<string, Promise<WireAsset>>();
   for (const task of data.tasks) {
     if (task.channel !== task.snapshot.channel)
       throw new Error("备份中的任务平台与快照不一致。");
@@ -344,19 +368,27 @@ export async function inspectBackup(blob: Blob) {
     task.prepared.html = await sanitizePreparedHtml(task.prepared.html);
     // Recreate uploaded bytes from the checksum-validated asset store.
     task.prepared.assets = await Promise.all(
-      task.prepared.assets.map((a) =>
-        wireAsset(assets.find((stored) => stored.id === a.id)!),
-      ),
+      task.prepared.assets.map(({ id }) => {
+        const wire = wireAssets.get(id) ?? wireAsset(byId.get(id)!);
+        wireAssets.set(id, wire);
+        return wire;
+      }),
     );
   }
   return { ...data, assets };
 }
 export async function restoreBackup(blob: Blob, database: WorkbenchDB = db) {
-  const data = await inspectBackup(blob);
+  return mergeInspectedBackup(await inspectBackup(blob), database);
+}
+export async function mergeInspectedBackup(
+  data: Awaited<ReturnType<typeof inspectBackup>>,
+  database: WorkbenchDB = db,
+) {
   // Restore is an atomic merge; existing local rows win. It never silently replaces newer work.
   let count = 0;
   await database.transaction("rw", database.tables, async () => {
     const merge = async <T>(table: Table<T>, rows: T[], key: keyof T) => {
+      if (!rows.length) return;
       const existing = new Set(await table.toCollection().primaryKeys());
       const fresh = rows.filter((row) => {
         if (existing.has(row[key])) return false;
@@ -367,29 +399,44 @@ export async function restoreBackup(blob: Blob, database: WorkbenchDB = db) {
       count += fresh.length;
     };
     const postIds = new Map<string, string>();
-    const posts = await database.posts.toArray();
     for (const post of data.posts) {
-      const existing = posts.find(
-        (p) => p.channel === post.channel && p.remoteId === post.remoteId,
-      );
-      postIds.set(post.id, existing?.id ?? post.id);
-      if (!existing) posts.push(post);
+      const existing = await database.posts
+        .where("[channel+remoteId]")
+        .equals([post.channel, post.remoteId])
+        .first();
+      let localId = existing?.id;
+      if (localId === undefined) {
+        localId = (await database.posts.get(post.id)) ? uid() : post.id;
+        await database.posts.add({ ...post, id: localId });
+        count++;
+      }
+      postIds.set(post.id, localId);
     }
     await merge(database.articles, data.articles, "id");
     await merge(database.variants, data.variants, "id");
     await merge(database.assets, data.assets, "id");
     await merge(database.taskReceipts, data.taskReceipts, "id");
-    await merge(database.posts, posts, "id");
     await merge(
       database.tasks,
-      data.tasks.map((t) => ({
-        ...recoverTask(t as Task),
-        state: ["queued", "paused"].includes(t.state)
-          ? ("paused" as const)
-          : recoverTask(t as Task).state,
-        tabId: undefined,
-        owner: undefined,
-      })),
+      data.tasks.map((task) => {
+        const recovered = recoverTask(task);
+        // Tab IDs belong to the old session. Keep the handoff evidence even
+        // when the tab ID was the only trace in a legacy task.
+        const ambiguous =
+          ["queued", "paused", "failed", "cancelled"].includes(
+            recovered.state,
+          ) && hasRemoteActivity(recovered);
+        return {
+          ...recovered,
+          state: ambiguous
+            ? ("uncertain" as const)
+            : recovered.state === "queued"
+              ? ("paused" as const)
+              : recovered.state,
+          tabId: undefined,
+          owner: undefined,
+        };
+      }),
       "id",
     );
     await merge(
@@ -411,21 +458,61 @@ export async function restoreBackup(blob: Blob, database: WorkbenchDB = db) {
       data.commentSync.map((s) => ({ ...s, postId: postIds.get(s.postId)! })),
       "postId",
     );
-    await changed(database);
+    if (count) await changed(database);
   });
   return count;
+}
+function withBackupLock<T>(database: WorkbenchDB, write: () => Promise<T>) {
+  // Directory rotation spans multiple file writes and must be serialized across tabs.
+  return navigator.locks
+    ? navigator.locks.request(`${database.name}-folder-backup`, write)
+    : write();
 }
 export async function chooseBackupDirectory() {
   const handle = await window.showDirectoryPicker({
     id: "tonggao-backup",
     mode: "readwrite",
   });
-  await db.meta.put({ key: "backupDirectory", value: handle });
+  await withBackupLock(db, () =>
+    db.transaction("rw", db.meta, async () => {
+      await db.meta.put({ key: "backupDirectory", value: handle });
+      await db.meta.bulkDelete(["backupCompletedAt", "backupCoveredChangeAt"]);
+    }),
+  );
   return handle;
 }
 export async function directoryBackup(
-  handle: FileSystemDirectoryHandle,
+  handle?: FileSystemDirectoryHandle,
   database: WorkbenchDB = db,
+  onlyIfChanged = false,
+) {
+  return withBackupLock(database, async () => {
+    const target =
+      handle ??
+      (await getMeta<FileSystemDirectoryHandle | undefined>(
+        "backupDirectory",
+        undefined,
+        database,
+      ));
+    if (!target) throw new Error("请先选择备份目录。");
+    if (onlyIfChanged) {
+      const covered = await getMeta<number | undefined>(
+        "backupCoveredChangeAt",
+        undefined,
+        database,
+      );
+      if (
+        covered !== undefined &&
+        covered >= (await getMeta("dataChangedAt", 0, database))
+      )
+        return;
+    }
+    await writeDirectoryBackup(target, database);
+  });
+}
+async function writeDirectoryBackup(
+  handle: FileSystemDirectoryHandle,
+  database: WorkbenchDB,
 ) {
   if ((await handle.queryPermission({ mode: "readwrite" })) !== "granted")
     throw new Error(

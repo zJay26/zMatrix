@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "../src/core/db";
 import { BatchDistributeDialog } from "../src/ui/BatchDistributeDialog";
 import { App } from "../src/ui/App";
+import { connectionOf } from "../src/ui/workspace";
+import type { Probe } from "../src/core/model";
 import { MetadataFields } from "../src/ui/MetadataFields";
 import { savePreferences } from "../src/core/preferences";
 import {
@@ -87,6 +89,37 @@ async function newDraft() {
   });
 }
 describe("精简工作流界面", () => {
+  it("账号状态区分未检查的路径、检查失败的路径和全部正常", () => {
+    vi.stubGlobal("chrome", { runtime: { id: "test" } });
+    const article: Probe = {
+      channel: "xiaohongshu:article",
+      url: "https://creator.xiaohongshu.com/",
+      checkedAt: 1,
+      editorFound: true,
+      draftControl: false,
+      publishControl: false,
+      problems: [],
+    };
+    const access = { "xiaohongshu:article": true, "xiaohongshu:note": true };
+    const note: Probe = {
+      ...article,
+      channel: "xiaohongshu:note",
+      editorFound: false,
+    };
+    expect(connectionOf("xiaohongshu", access, [article]).state).toBe(
+      "unchecked",
+    );
+    expect(connectionOf("xiaohongshu", access, [article, note])).toMatchObject({
+      state: "problem",
+      problems: [expect.stringContaining("图文笔记")],
+    });
+    expect(
+      connectionOf("xiaohongshu", access, [
+        article,
+        { ...note, editorFound: true },
+      ]).state,
+    ).toBe("ok");
+  });
   it("空白新稿直接返回不落盘，开始编辑后保存，再打开可继续编辑", async () => {
     await renderApp();
     await newDraft();
@@ -273,6 +306,43 @@ describe("精简工作流界面", () => {
       expect(await db.tasks.count()).toBe(0);
     });
     expect(await db.articles.count()).toBe(1);
+  });
+  it("内容库分发遇到其他窗口更新时，可另存当前编辑并保留原稿", async () => {
+    const { article } = await fixture(undefined, db);
+    await renderApp();
+    await click(button("内容库"));
+    await vi.waitFor(() => expect(button("分发 本地验收稿")).toBeDefined());
+    await click(button("分发 本地验收稿"));
+    const tagSelector =
+      '[role="dialog"] input[placeholder="输入标签，回车添加"]';
+    await vi.waitFor(() =>
+      expect(container.querySelector(tagSelector)).not.toBeNull(),
+    );
+    await db.articles.update(article.id, {
+      title: "另一窗口的原稿",
+      revision: 2,
+    });
+    await input(
+      container.querySelector<HTMLInputElement>(tagSelector)!,
+      "本窗口的标签",
+    );
+    await click(button("关闭对话框"));
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain("稿件已在其他窗口更新"),
+    );
+    await click(button("另存为新稿"));
+    await vi.waitFor(() =>
+      expect(container.querySelector('[role="dialog"]')).toBeNull(),
+    );
+    const articles = await db.articles.toArray();
+    expect(articles).toHaveLength(2);
+    expect(await db.articles.get(article.id)).toMatchObject({
+      title: "另一窗口的原稿",
+    });
+    expect(articles.find((a) => a.id !== article.id)).toMatchObject({
+      title: "本地验收稿 · 副本",
+      defaults: { tags: ["本窗口的标签"] },
+    });
   });
   it("通用标签在分发面板填一次，所选平台全部使用，平台自身不重复保存", async () => {
     await fixture(undefined, db);

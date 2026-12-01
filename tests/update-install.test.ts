@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, basename, relative } from "node:path";
 import { zipSync, strToU8, strFromU8 } from "fflate";
 import { version } from "../package.json";
-import { db, WorkbenchDB, saveArticle, INSTALL_KEY } from "../src/core/db";
+import { db, WorkbenchDB, saveArticle } from "../src/core/db";
 import { newArticle } from "../src/core/variants";
 import { enqueue, claimTask } from "../src/core/tasks";
 import { fixture } from "./helpers";
@@ -36,8 +36,6 @@ import {
   beginInstallation,
   clearInstallation,
   getInstallation,
-  INSTALL_DIRECTORY,
-  patchInstallation,
   verifyInstalledResources,
   type Installation,
 } from "../src/core/installation-state";
@@ -495,6 +493,29 @@ describe("实际文件安装与中断恢复", () => {
 });
 
 describe("点击更新与工作空间保护", () => {
+  it("新版本已加载但文件校验失败时仍可回退并重载原程序", async () => {
+    await installRelease(release, directory);
+    const record = (await getInstallation())!;
+    await db.meta.put({
+      key: "extensionInstallation",
+      value: { ...record, stage: "recovery" },
+    });
+    const reload = vi.fn();
+    vi.stubGlobal("chrome", {
+      ...chrome,
+      runtime: {
+        ...chrome.runtime,
+        getManifest: () => ({ ...current, version: record.to }),
+        reload,
+      },
+    });
+    await recoverInstallation((await getInstallation())!, directory);
+    expect(await readFile(join(rootPath, "background.js"), "utf8")).toBe(
+      "old worker",
+    );
+    expect(await getInstallation()).toBeNull();
+    expect(reload).toHaveBeenCalledOnce();
+  });
   it("点击更新完成下载、数据备份、写入和重载请求，保存原有数据", async () => {
     const article = newArticle("原有稿件", "不要丢失");
     await saveArticle(article);

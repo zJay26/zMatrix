@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import { database, fixture, imageFile } from "./helpers";
+import { addAsset } from "../src/core/assets";
 import { importMarkdownFiles, normalizePath } from "../src/core/import";
 import {
   renderMarkdown,
@@ -18,6 +19,33 @@ beforeEach(async () => {
   await db.open();
 });
 describe("内容转换", () => {
+  it("表格转图前解析本地引用式图片，外链图片也在转图前拦截", async () => {
+    const { snapshot } = await fixture("zhihu:article");
+    const asset = await addAsset(imageFile(), db);
+    snapshot.markdown = `|图|\n|---|\n|![示例][pic]|\n\n[pic]: asset://${asset.id}`;
+    const result = await prepareContent(snapshot, db, async (html) => {
+      expect(html).toContain('src="data:image/png;base64,');
+      return imageFile();
+    });
+    expect(result.warnings).toContain(
+      "表格将以图片发布，原始源码仍保留在稿件中。",
+    );
+    snapshot.markdown = "|图|\n|---|\n|![图](//example.com/image.png)|";
+    await expect(
+      prepareContent(snapshot, db, async () => {
+        throw new Error("不应生成图片");
+      }),
+    ).rejects.toThrow("外链图片");
+  });
+  it("仅有配图时可填入图文笔记，文章要求有正文", async () => {
+    const { snapshot } = await fixture("xiaohongshu:note");
+    snapshot.markdown = "";
+    snapshot.imageIds = ["a".repeat(64)];
+    expect(preflight(snapshot, "fill")).toEqual([]);
+    expect(
+      preflight({ ...snapshot, channel: "zhihu:article" }, "fill"),
+    ).toContain("请填写正文");
+  });
   it("只转换公式和 Mermaid，不误转换代码内的美元符号", async () => {
     const { snapshot } = await fixture("zhihu:article");
     const source =
@@ -82,6 +110,22 @@ describe("内容转换", () => {
   });
 });
 describe("Markdown 导入", () => {
+  it("相同文件名出现在标题和可转义路径时只替换图片地址", async () => {
+    const md = new File(
+      [
+        '![a b.png](<a b.png> "a b.png")\n\n![引用][x]\n\n[x]: a&amp;b.png "a&b.png"',
+      ],
+      "稿.md",
+    );
+    const [article] = await importMarkdownFiles(
+      [md, imageFile("a b.png"), imageFile("a&b.png")],
+      db,
+    );
+    const id = article!.imageIds[0];
+    expect(article!.markdown).toBe(
+      `![a b.png](<asset://${id}> "a b.png")\n\n![引用][x]\n\n[x]: asset://${id} "a&b.png"`,
+    );
+  });
   it("保留普通相对链接，只改写图片和图片引用定义", async () => {
     const md = new File(
       [
@@ -111,6 +155,12 @@ describe("Markdown 导入", () => {
   });
 });
 describe("登记链接", () => {
+  it.each(["/t/123", "/t/123/4", "/t/slug/123", "/t/slug/123/4"])(
+    "话题和回复链接 %s 均登记到话题 ID",
+    (path) => {
+      expect(parseRemoteUrl(`https://linux.do${path}`).remoteId).toBe("123");
+    },
+  );
   it("校验域名和类型并保留小红书详情页必要签名", () => {
     expect(
       parseRemoteUrl(

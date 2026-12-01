@@ -116,6 +116,7 @@ export function LibraryPage({
         data?.articles ?? [],
         data?.variants ?? [],
         data?.posts ?? [],
+        data?.tasks ?? [],
       ),
     [data],
   );
@@ -125,19 +126,19 @@ export function LibraryPage({
   );
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages);
-  const visible = filtered.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize,
+  const visible = useMemo(
+    () => filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [filtered, currentPage],
   );
   const states = useMemo(
     () =>
       new Map(
-        visible.map(({ article, variants, posts }) => [
+        visible.map(({ article, variants, posts, tasks }) => [
           article.id,
-          distributionOf(article, variants, posts, data?.tasks ?? []),
+          distributionOf(article, variants, posts, tasks),
         ]),
       ),
-    [visible, data],
+    [visible],
   );
   // Columns for platforms this workspace actually uses keep the matrix compact.
   const used = useMemo(() => {

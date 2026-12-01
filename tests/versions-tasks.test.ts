@@ -27,6 +27,25 @@ afterEach(async () => {
   await db.delete();
 });
 describe("母稿和平台版本", () => {
+  it("恢复一个字段的继承后，其他独立字段仍需核对母稿的改动", async () => {
+    const { article, variant } = await fixture();
+    variant.overrides = { title: "平台标题", markdown: "平台正文" };
+    article.revision++;
+    const next = clearOverride(variant, "title", article.revision);
+    expect(isVariantBehind(article, next)).toBe(true);
+    expect(
+      isVariantBehind(
+        article,
+        clearOverride(next, "markdown", article.revision),
+      ),
+    ).toBe(false);
+  });
+  it("快照和差异比较使用相同的标签规整规则", async () => {
+    const { article, variant } = await fixture();
+    variant.metadata.tags = [" 技术 ", ""];
+    const frozen = await freezeSnapshot(article, variant);
+    expect(snapshotDiffers(frozen, article, variant)).toBe(false);
+  });
   it("独立正文不被母稿更新覆盖，未覆盖的标题继续继承", async () => {
     const { article } = await fixture(undefined, db);
     const variant = setOverride(
@@ -69,6 +88,20 @@ describe("母稿和平台版本", () => {
   });
 });
 describe("任务恢复与重复提交", () => {
+  it("相同指纹的填入任务并发领取时只交接一次", async () => {
+    const [first] = await enqueue([await fixture(undefined, db)], "fill", db);
+    const second = {
+      ...first!,
+      id: crypto.randomUUID(),
+      state: "paused" as const,
+    };
+    await db.tasks.add(second);
+    const claimed = await Promise.all(
+      [first!.id, second.id].map((id) => claimTask(id, "worker", db)),
+    );
+    expect(claimed.filter(Boolean)).toHaveLength(1);
+    expect(await db.tasks.where("state").equals("cancelled").count()).toBe(1);
+  });
   it("先取消的任务不能再被领取，也不会被改回失败", async () => {
     const [task] = await enqueue([await fixture(undefined, db)], "draft", db);
     await cancelTask(task!.id, db);

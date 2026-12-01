@@ -2,13 +2,14 @@
 // 只使用内置示例稿和临时演示数据；不连接平台、不登录账号。
 import { chromium } from "playwright-core";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const OUT = new URL("./video/ui/", import.meta.url);
 mkdirSync(OUT, { recursive: true });
 const URL_ = process.env.ZMATRIX_PREVIEW ?? "http://localhost:5173/";
 const rects = {};
 
-const b = await chromium.launch({ channel: "chrome", headless: true });
+const b = await chromium.launch({ channel: "chrome", executablePath: process.env.ZMATRIX_CHROME_PATH, headless: true });
 const ctx = await b.newContext({
   viewport: { width: 1440, height: 900 },
   deviceScaleFactor: 2,
@@ -46,14 +47,14 @@ const rect = async (key, locator) => {
 const shot = async (name, ms = 500) => {
   await wait(ms);
   await p.mouse.move(5, 895);
-  await p.screenshot({ path: new URL(`${name}.png`, OUT).pathname.slice(1) });
+  await p.screenshot({ path: fileURLToPath(new URL(`${name}.png`, OUT)) });
   console.log("shot", name);
 };
 const step = async (name, fn) => {
   try {
     await fn();
   } catch (e) {
-    console.log("FAIL", name, e.message.split("\n")[0]);
+    throw new Error(`截图阶段失败：${name}`, { cause: e });
   }
 };
 const nav = (name) => p.locator("nav button, aside button").filter({ hasText: name }).first().click();

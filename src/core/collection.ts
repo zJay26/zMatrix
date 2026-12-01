@@ -17,29 +17,40 @@ export async function registerPost(
   snapshot?: Snapshot,
   database: WorkbenchDB = db,
 ) {
-  return database.transaction("rw", database.posts, database.meta, async () => {
-    const parsed = parseRemoteUrl(url, channel);
-    const existing = await database.posts
-      .where("[channel+remoteId]")
-      .equals([channel, parsed.remoteId])
-      .first();
-    if (existing) return existing;
-    const post: RemotePost = {
-      id: uid(),
-      channel,
-      remoteId: parsed.remoteId,
-      url: parsed.url,
-      title,
-      articleId,
-      snapshot,
-      status: "published",
-      registeredAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    await database.posts.add(post);
-    await changed(database);
-    return post;
-  });
+  return database.transaction(
+    "rw",
+    database.posts,
+    database.articles,
+    database.meta,
+    async () => {
+      const parsed = parseRemoteUrl(url, channel);
+      const existing = await database.posts
+        .where("[channel+remoteId]")
+        .equals([channel, parsed.remoteId])
+        .first();
+      if (existing) return existing;
+      if (articleId) {
+        const article = await database.articles.get(articleId);
+        if (!article || article.trashedAt)
+          throw new Error("关联稿件不存在或已在回收站。");
+      }
+      const post: RemotePost = {
+        id: uid(),
+        channel,
+        remoteId: parsed.remoteId,
+        url: parsed.url,
+        title,
+        articleId,
+        snapshot,
+        status: "published",
+        registeredAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await database.posts.add(post);
+      await changed(database);
+      return post;
+    },
+  );
 }
 export async function mergeCommentPage(
   post: RemotePost,
@@ -112,8 +123,10 @@ async function saveMetricsIfTracked(
   postId: string,
   values: import("./model").Metrics,
 ) {
-  await db.transaction("rw", db.posts, db.metrics, async () => {
-    if (await db.posts.get(postId)) await db.metrics.put(values);
+  await db.transaction("rw", db.posts, db.metrics, db.meta, async () => {
+    if (!(await db.posts.get(postId))) return;
+    await db.metrics.put(values);
+    await changed();
   });
 }
 export async function refreshPost(
@@ -151,7 +164,7 @@ export async function refreshPost(
     await mergeCommentPage(post, await adapter.fetchComments(post, cursor));
   } catch (error) {
     const old = await db.commentSync.get(post.id);
-    await db.transaction("rw", db.posts, db.commentSync, async () => {
+    await db.transaction("rw", db.posts, db.commentSync, db.meta, async () => {
       if (!(await db.posts.get(post.id))) return;
       await db.commentSync.put({
         ...old,
@@ -163,7 +176,7 @@ export async function refreshPost(
         complete: old?.complete ?? false,
         error: messageOf(error),
       });
+      await changed();
     });
   }
-  await changed();
 }
