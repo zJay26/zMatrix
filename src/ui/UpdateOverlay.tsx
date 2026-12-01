@@ -46,7 +46,8 @@ export function UpdateOverlay({
   if (!installation) return null;
   const reload =
     installation.stage === "ready" ||
-    (typeof chrome !== "undefined" &&
+    (installation.stage !== "recovery" &&
+      typeof chrome !== "undefined" &&
       chrome.runtime?.getManifest().version === installation.to);
   const untouched = ["downloading", "backup"].includes(installation.stage);
   const recover = async () => {

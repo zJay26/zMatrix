@@ -61,12 +61,13 @@ export function CardStudio({
     }
   };
   return (
-    <Modal title="把文字排成图文" onClose={onClose} wide>
+    <Modal title="把文字排成图文" onClose={onClose} dismissible={!busy} wide>
       <div className="card-studio">
         <aside className="studio-options">
           <label>
             模板
             <select
+              disabled={busy}
               value={options.template}
               onChange={(e) =>
                 change({ template: e.target.value as CardOptions["template"] })
@@ -80,6 +81,7 @@ export function CardStudio({
           <label>
             封面标题
             <input
+              disabled={busy}
               value={options.title}
               onChange={(e) => change({ title: e.target.value })}
             />
@@ -87,6 +89,7 @@ export function CardStudio({
           <label>
             主题颜色
             <input
+              disabled={busy}
               type="color"
               value={options.color}
               onChange={(e) => change({ color: e.target.value })}
@@ -97,6 +100,7 @@ export function CardStudio({
             <input
               type="range"
               min="16"
+              disabled={busy}
               max="32"
               value={options.fontSize}
               onChange={(e) => change({ fontSize: Number(e.target.value) })}
@@ -107,6 +111,7 @@ export function CardStudio({
             <input
               type="range"
               min="24"
+              disabled={busy}
               max="56"
               value={options.padding}
               onChange={(e) => change({ padding: Number(e.target.value) })}
@@ -114,6 +119,7 @@ export function CardStudio({
           </label>
           <label className="check">
             <input
+              disabled={busy}
               type="checkbox"
               checked={options.cover}
               onChange={(e) => change({ cover: e.target.checked })}

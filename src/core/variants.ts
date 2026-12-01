@@ -74,7 +74,9 @@ export function clearOverride(
   return {
     ...variant,
     overrides,
-    baseRevision: revision,
+    baseRevision: Object.keys(overrides).length
+      ? variant.baseRevision
+      : revision,
     updatedAt: Date.now(),
   };
 }
@@ -98,8 +100,7 @@ export async function freezeSnapshot(
   variant: Variant,
 ): Promise<Snapshot> {
   const content = resolveContent(article, variant);
-  const metadata = clone(resolveMetadata(article, variant));
-  metadata.tags = metadata.tags.map((t) => t.trim()).filter(Boolean);
+  const metadata = snapshotMetadata(article, variant);
   return {
     ...content,
     articleId: article.id,
@@ -110,17 +111,25 @@ export async function freezeSnapshot(
     fingerprint: await sha256(JSON.stringify({ content, metadata })),
   };
 }
+function snapshotMetadata(article: Article, variant?: Variant) {
+  const metadata = resolveMetadata(article, variant);
+  metadata.tags = metadata.tags.map((tag) => tag.trim()).filter(Boolean);
+  return metadata;
+}
 export function snapshotDiffers(
   snapshot: Snapshot,
   article: Article,
   variant?: Variant,
 ) {
   const current = resolveContent(article, variant);
+  const metadata = snapshotMetadata(article, variant);
   return (
     snapshot.title !== current.title ||
     snapshot.markdown !== current.markdown ||
     JSON.stringify(snapshot.imageIds) !== JSON.stringify(current.imageIds) ||
-    JSON.stringify(snapshot.metadata) !==
-      JSON.stringify(resolveMetadata(article, variant))
+    snapshot.metadata.category !== metadata.category ||
+    snapshot.metadata.summary !== metadata.summary ||
+    snapshot.metadata.coverId !== metadata.coverId ||
+    JSON.stringify(snapshot.metadata.tags) !== JSON.stringify(metadata.tags)
   );
 }

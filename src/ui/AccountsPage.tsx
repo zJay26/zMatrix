@@ -191,7 +191,9 @@ export function AccountsPage() {
                               ? result.problems.join("；")
                               : result?.editorFound
                                 ? `编辑器正常 · ${relativeTime(result.checkedAt)}检查`
-                                : "尚未检查登录与编辑器"}
+                                : result
+                                  ? "本次检查未识别到编辑器"
+                                  : "尚未检查登录与编辑器"}
                         </p>
                         {!channel.manual && !!converted.length && (
                           <p className="muted">

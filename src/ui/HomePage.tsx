@@ -18,6 +18,7 @@ import {
 import { db } from "../core/db";
 import { distributionOf, taskStatus } from "../core/distribution";
 import { stateNames } from "../core/tasks";
+import { libraryEntries } from "../core/library";
 import type { Article, ChannelId } from "../core/model";
 import { channelFor, platforms } from "../platforms/catalog";
 import {
@@ -67,21 +68,27 @@ export function HomePage({
     const articles = (data?.articles ?? [])
       .filter((a) => !a.trashedAt && !a.archived)
       .sort((a, b) => b.updatedAt - a.updatedAt);
-    const rows = articles.map((article) => ({
+    const rows = libraryEntries(
+      articles,
+      data?.variants ?? [],
+      data?.posts ?? [],
+      data?.tasks ?? [],
+    ).map(({ article, variants, posts, tasks }) => ({
       article,
-      channels: distributionOf(
-        article,
-        data?.variants ?? [],
-        data?.posts ?? [],
-        data?.tasks ?? [],
-      ).filter((state) => state.status !== "none"),
+      channels: distributionOf(article, variants, posts, tasks).filter(
+        (state) => state.status !== "none",
+      ),
     }));
-    return { articles, rows };
+    return {
+      articles,
+      rows,
+      titles: new Map(data?.articles.map((a) => [a.id, a.title])),
+    };
   }, [data]);
   const tasks = data?.tasks ?? [];
   const posts = data?.posts ?? [];
   const titleOf = (articleId: string, fallback: string) =>
-    untitled(data?.articles.find((a) => a.id === articleId)?.title || fallback);
+    untitled(view.titles.get(articleId) || fallback);
   const todos: Todo[] = [];
   for (const task of [...tasks].sort((a, b) => b.updatedAt - a.updatedAt)) {
     const status = taskStatus(task);
@@ -157,14 +164,12 @@ export function HomePage({
     });
   const published = posts.filter((p) => p.status === "published").length;
   const attention = todos.filter((t) => t.tone !== "info").length;
-  const connected = platforms.filter((p) =>
-    ["ok", "unchecked"].includes(connectionOf(p.id, access, probes).state),
-  ).length;
+  const connected = platforms.filter((p) => access[p.channels[0]!.id]).length;
   const stats = [
     {
       label: "稿件",
       value: view.articles.length,
-      hint: `${view.rows.filter((r) => !r.channels.some((c) => c.post)).length} 篇尚未分发`,
+      hint: `${view.rows.filter((r) => !r.channels.some((c) => c.post || c.task)).length} 篇尚未分发`,
       to: "library",
     },
     {
@@ -186,7 +191,8 @@ export function HomePage({
       to: "data",
     },
   ] as const;
-  const first = !!data && !data.articles.length;
+  const first =
+    !!data && !data.articles.length && !posts.length && !tasks.length;
   return (
     <div className="page home-page">
       <div className="page-heading">

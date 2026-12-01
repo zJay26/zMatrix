@@ -109,6 +109,7 @@ export async function installRelease(
     } catch (error) {
       const record = await getInstallation();
       if (record?.id !== id) throw error;
+      if (record.stage === "recovery") throw error;
       if (record.stage === "ready") {
         await patchInstallation(id, {
           error: "文件已经安装，请点击重新加载完成更新。",
@@ -139,10 +140,11 @@ export async function recoverInstallation(
   record: Installation,
   root?: FileSystemDirectoryHandle,
 ) {
-  if (
-    ["writing", "recovery"].includes(record.stage) &&
-    chrome.runtime.getManifest().version !== record.to
-  ) {
+  const needsRollback = (state: Installation) =>
+    state.stage === "recovery" ||
+    (state.stage === "writing" &&
+      chrome.runtime.getManifest().version !== state.to);
+  if (needsRollback(record)) {
     if (
       !root ||
       (await root.requestPermission({ mode: "readwrite" })) !== "granted"
@@ -153,15 +155,20 @@ export async function recoverInstallation(
     const latest = await getInstallation();
     if (!latest || latest.id !== record.id)
       throw new Error("更新状态已变化，请刷新页面。");
+    if (needsRollback(latest)) {
+      if (!root) throw new Error("请授权原更新目录以恢复程序。");
+      await rollbackFileUpdate(root, latest);
+      await clearInstallation(latest.id);
+      if (chrome.runtime.getManifest().version !== latest.from)
+        chrome.runtime.reload();
+      return;
+    }
     if (
       latest.stage === "ready" ||
       chrome.runtime.getManifest().version === latest.to
     ) {
       await sendWorkbenchCommand({ type: "finishUpdate", id: latest.id });
       return;
-    }
-    if (["writing", "recovery"].includes(latest.stage)) {
-      await rollbackFileUpdate(root!, latest);
     }
     await clearInstallation(latest.id);
   });

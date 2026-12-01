@@ -94,8 +94,8 @@ export async function verifyUpdateDirectory(
   // Equal manifests can belong to different copies. Prove this is the loaded directory.
   const name = `zmatrix-directory-check-${crypto.randomUUID()}.txt`;
   const proof = crypto.randomUUID();
-  await writeUpdateFile(root, name, strToU8(proof));
   try {
+    await writeUpdateFile(root, name, strToU8(proof));
     const response = await fetcher(getUrl(name), { cache: "no-store" });
     if (!response.ok || (await response.text()) !== proof)
       throw new Error(

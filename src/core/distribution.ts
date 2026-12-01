@@ -72,7 +72,7 @@ export function channelState(
         t.snapshot.articleId === article.id &&
         taskStatus(t),
     )
-    .sort((a, b) => b.createdAt - a.createdAt)[0];
+    .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)[0];
   const post = posts
     .filter((p) => p.channel === channel && p.articleId === article.id)
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];

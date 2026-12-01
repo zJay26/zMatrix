@@ -1,6 +1,5 @@
 import { renderMarkdown, renderMermaid, waitForImages } from "./render";
-import { blobDataUrl } from "./assets";
-import { db } from "./db";
+import { assetIdsIn, loadWireAssets } from "./assets";
 export interface CardOptions {
   template: "text" | "technical" | "mixed";
   color: string;
@@ -17,43 +16,38 @@ export const defaultCardOptions: CardOptions = {
   cover: true,
   title: "",
 };
-export function textFragments(text: string, max: number): string[] {
-  const chars = Array.from(text);
-  const pieces: string[] = [];
-  for (let i = 0; i < chars.length; i += max)
-    pieces.push(chars.slice(i, i + max).join(""));
-  return pieces;
-}
-function elementTextLength(element: Element) {
-  return (element.textContent ?? "").length;
-}
-function cloneSlice(element: Element, start: number, end: number): HTMLElement {
+function cloneSlice(
+  element: Element,
+  start: number,
+  end: number,
+  length: number,
+): HTMLElement {
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
   let offset = 0;
-  let startNode: Node | undefined;
-  let endNode: Node | undefined;
-  let startOffset = 0,
-    endOffset = 0;
+  const range = document.createRange();
+  range.selectNodeContents(element);
   let n: Node | null;
   while ((n = walker.nextNode())) {
-    const length = n.textContent?.length ?? 0;
-    if (!startNode && start < offset + length) {
-      startNode = n;
-      startOffset = start - offset;
-    }
-    if (end <= offset + length) {
-      endNode = n;
-      endOffset = end - offset;
+    const next = offset + (n.textContent?.length ?? 0);
+    if (offset < start && start <= next) range.setStart(n, start - offset);
+    if (end < length && offset < end && end <= next) {
+      range.setEnd(n, end - offset);
       break;
     }
-    offset += length;
+    offset = next;
   }
   const clone = element.cloneNode(false) as HTMLElement;
-  if (!startNode || !endNode) return clone;
-  const range = document.createRange();
-  range.setStart(startNode, startOffset);
-  range.setEnd(endNode, endOffset);
-  clone.append(range.cloneContents());
+  let contents: Node = range.cloneContents();
+  // A range inside a single code/emphasis/list element omits its enclosing tags.
+  let ancestor = range.commonAncestorContainer;
+  if (ancestor.nodeType === Node.TEXT_NODE) ancestor = ancestor.parentNode!;
+  while (ancestor !== element) {
+    const wrapper = ancestor.cloneNode(false);
+    wrapper.appendChild(contents);
+    contents = wrapper;
+    ancestor = ancestor.parentNode!;
+  }
+  clone.append(contents);
   return clone;
 }
 function splitBlock(
@@ -85,7 +79,8 @@ function splitBlock(
     if (group.children.length) parts.push(current);
     return parts;
   }
-  const length = elementTextLength(block);
+  const text = block.textContent ?? "";
+  const length = text.length;
   if (length < 2) return [block];
   const parts: HTMLElement[] = [];
   let offset = 0;
@@ -95,7 +90,7 @@ function splitBlock(
       best = offset;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
-      const slice = cloneSlice(block, offset, mid);
+      const slice = cloneSlice(block, offset, mid, length);
       body.replaceChildren(slice);
       if (body.scrollHeight <= maxHeight) {
         best = mid;
@@ -105,10 +100,9 @@ function splitBlock(
     if (best === offset)
       throw new Error("字号或边距过大，内容无法放入图文页面。");
     // Do not split a UTF-16 surrogate pair across image pages.
-    const text = block.textContent ?? "";
     if (best < length && /[\uD800-\uDBFF]/.test(text[best - 1] ?? "")) best--;
     if (best <= offset) throw new Error("页面无法容纳当前字符。");
-    parts.push(cloneSlice(block, offset, best));
+    parts.push(cloneSlice(block, offset, best, length));
     offset = best;
   }
   return parts;
@@ -117,12 +111,10 @@ export async function makeCards(
   markdown: string,
   options: CardOptions,
 ): Promise<Blob[]> {
-  const assets = await db.assets.toArray();
-  const urls = new Map<string, string>();
-  for (const a of assets) urls.set(a.id, await blobDataUrl(a.blob));
+  const assets = await loadWireAssets(assetIdsIn(markdown));
+  const urls = new Map(assets.map((asset) => [asset.id, asset.dataUrl]));
   const scratch = document.createElement("div");
   scratch.className = "card-export-root";
-  document.body.append(scratch);
   const page = () => {
     const shell = document.createElement("section");
     shell.className = `image-card template-${options.template}`;
@@ -146,6 +138,7 @@ export async function makeCards(
   source.innerHTML = await renderMarkdown(markdown, urls);
   scratch.append(source);
   const pages: ReturnType<typeof page>[] = [];
+  document.body.append(scratch);
   try {
     await renderMermaid(source);
     if (source.querySelector(".render-error"))

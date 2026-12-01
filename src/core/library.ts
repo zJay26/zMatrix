@@ -4,6 +4,7 @@ import {
   type Article,
   type ChannelId,
   type RemotePost,
+  type Task,
   type Variant,
 } from "./model";
 import { newArticle } from "./variants";
@@ -21,22 +22,26 @@ export interface LibraryEntry {
   article: Article;
   variants: Variant[];
   posts: RemotePost[];
+  tasks: Task[];
 }
 export function libraryEntries(
   articles: Article[],
   variants: Variant[],
   posts: RemotePost[],
+  tasks: Task[] = [],
 ): LibraryEntry[] {
-  const entries = new Map(
+  const entries = new Map<string, LibraryEntry>(
     articles.map((article) => [
       article.id,
-      { article, variants: [] as Variant[], posts: [] as RemotePost[] },
+      { article, variants: [], posts: [], tasks: [] },
     ]),
   );
   for (const variant of variants)
     entries.get(variant.articleId)?.variants.push(variant);
   for (const post of posts)
     if (post.articleId) entries.get(post.articleId)?.posts.push(post);
+  for (const task of tasks)
+    entries.get(task.snapshot.articleId)?.tasks.push(task);
   return [...entries.values()];
 }
 export function filterLibrary(entries: LibraryEntry[], filter: LibraryFilter) {
@@ -58,12 +63,14 @@ export function filterLibrary(entries: LibraryEntry[], filter: LibraryFilter) {
       const published = posts.some((p) => p.status === "published");
       if (filter.publication === "published" && !published) return false;
       if (filter.publication === "unpublished" && published) return false;
+      if (!terms.length) return true;
       const text = [
         article.title,
         article.markdown,
         ...(article.defaults?.tags ?? []),
         ...variants.flatMap((v) => [
           v.overrides.title ?? "",
+          v.overrides.markdown ?? "",
           ...v.metadata.tags,
         ]),
       ]

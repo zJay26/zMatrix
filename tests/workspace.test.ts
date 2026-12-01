@@ -233,4 +233,18 @@ describe("内容库与可携带导出", () => {
     expect(safeFilename("CON.txt")).toBe("_CON.txt");
     expect(safeFilename("题/目:*?. ")).toBe("题_目___");
   });
+  it("同名稿件的 ID 前缀相同时两篇正文均保存在导出包中", async () => {
+    const one = { ...newArticle("同名", "甲"), id: "12345678-a" };
+    const two = { ...newArticle("同名", "乙"), id: "12345678-b" };
+    await db.articles.bulkAdd([one, two]);
+    const zip = unzipSync(
+      new Uint8Array(
+        await (await exportArticles([one.id, two.id], db)).arrayBuffer(),
+      ),
+    );
+    const bodies = Object.entries(zip)
+      .filter(([name]) => name.endsWith("正文.md"))
+      .map(([, bytes]) => strFromU8(bytes));
+    expect(bodies.sort()).toEqual(["乙", "甲"]);
+  });
 });

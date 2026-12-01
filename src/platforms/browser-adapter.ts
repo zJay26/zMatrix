@@ -108,6 +108,10 @@ export async function callPage(
   if (!data || typeof data.ok !== "boolean")
     throw new Error("平台页面没有返回可识别的结果。");
   if (!data.ok) throw new Error(data.error || "平台操作失败");
+  if (request.action === "metrics" || request.action === "comments") {
+    if (parseRemoteUrl(data.url, request.channel).remoteId !== request.remoteId)
+      throw new Error("原站跳转到了其他文章，本次读取已停止。");
+  }
   return data;
 }
 function plainCompare(text: string) {
@@ -140,11 +144,20 @@ export function adapterFor(channel: ChannelId): PlatformAdapter {
   async function open(url: string, active: boolean) {
     await requirePermission(channel);
     const tab = await chrome.tabs.create({ url, active });
-    if (!tab.id) throw new Error("无法创建平台标签页");
-    await ready(tab.id);
+    if (tab.id === undefined) throw new Error("无法创建平台标签页");
+    try {
+      await ready(tab.id);
+    } catch (error) {
+      if (!active) await chrome.tabs.remove(tab.id).catch(() => {});
+      throw error;
+    }
     return tab.id;
   }
   async function read<T>(post: RemotePost, fn: (tabId: number) => Promise<T>) {
+    if (parseRemoteUrl(post.url, channel).remoteId !== post.remoteId)
+      throw new Error(
+        "登记的远端文章标识与链接不一致，请用原链接重新登记并核对旧缓存。",
+      );
     const tabId = await open(post.url, false);
     try {
       return await fn(tabId);

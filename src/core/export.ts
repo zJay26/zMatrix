@@ -121,10 +121,15 @@ export async function exportArticles(
     database.assets,
     async () => {
       const documents: ExportDocument[] = [];
+      const roots = new Set<string>();
       for (const id of new Set(ids)) {
         const article = await database.articles.get(id);
         if (!article) throw new Error("部分稿件已不存在，请刷新内容库后重试。");
-        const root = `${safeFilename(article.title)}-${article.id.slice(0, 8)}`;
+        const base = `${safeFilename(article.title)}-${safeFilename(article.id.slice(0, 8))}`;
+        let root = base;
+        for (let suffix = 2; roots.has(root.toLowerCase()); suffix++)
+          root = `${base}-${suffix}`;
+        roots.add(root.toLowerCase());
         documents.push({
           path: `${root}/母稿`,
           content: article,

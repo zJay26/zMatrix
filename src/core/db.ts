@@ -52,8 +52,14 @@ export async function assertNotInstalling(database = db) {
     throw new Error("软件正在更新，请完成更新或恢复后再操作。");
 }
 export async function changed(database = db) {
-  await assertNotInstalling(database);
-  await database.meta.put({ key: "dataChangedAt", value: Date.now() });
+  await database.transaction("rw", database.meta, async () => {
+    await assertNotInstalling(database);
+    const previous = await getMeta("dataChangedAt", 0, database);
+    await database.meta.put({
+      key: "dataChangedAt",
+      value: Math.max(Date.now(), previous + 1),
+    });
+  });
 }
 export async function getMeta<T>(
   key: string,

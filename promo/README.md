@@ -6,7 +6,7 @@
 
 界面画面是 `npm run preview`（本地网页预览）的真实截图，使用内置示例稿和几篇临时演示稿件；没有连接平台，没有登录账号。图文卡片是“制作图文”实际导出的 1080×1440 PNG。本地预览特有的提示条（“这是本地界面预览…”）在截图时隐藏。
 
-视频中的说法只取自 README 和更新记录已有的表述。结尾注明“v0.5.0 开发预览”和“演示画面为本地预览，使用内置示例稿”。真实平台端到端验收状态见 `docs/acceptance.md`，视频没有展示也不暗示原站自动发布。
+视频中的说法只取自 README 和更新记录已有的表述。结尾注明“v0.5.0 开发预览”和“演示画面为本地预览，使用内置示例稿”。真实平台端到端验收状态见[验收记录](../docs/acceptance.md)。
 
 英文版只翻译了字幕和图形文字，界面本身仍是中文。
 
@@ -14,8 +14,8 @@
 
 ```sh
 cd promo
-npm install                       # playwright-core，使用本机 Chrome
-# 1. 界面截图（先在仓库根目录启动 npm run preview，或用 localhost:5173 的任意预览）
+npm ci                            # 安装锁定版本的 playwright-core
+# 1. 界面截图（使用下文的 v0.5.0 预览）
 node capture-ui.mjs               # → video/ui/*.png
 # 2. 配乐与音效（numpy 程序化合成，无第三方素材）
 python audio/make_soundtrack.py   # → audio/soundtrack.wav
@@ -24,7 +24,11 @@ node render.mjs --lang zh --fmt h # 中文横屏；--lang en、--fmt v 得到其
 node render.mjs --lang zh --fmt h --snap 12,26.3,31   # 只导出静帧检查
 ```
 
-需要 Node 24、Python（numpy、Pillow）、ffmpeg 和本机 Chrome。
+重新捕获历史画面时，在单独的 v0.5.0 工作树（提交 `558d3db`）运行 `npm ci` 和 `npm run preview`，再从当前工作树执行 `capture-ui.mjs`。脚本依赖该版的分发按钮和布局。使用仓库中已有的截图渲染时可以跳过捕获。
+
+需要 Node 24、Python（numpy）、ffmpeg 和本机 Chrome。如浏览器安装在自定义位置，可用 `ZMATRIX_CHROME_PATH` 指定 Chrome 或 Chromium 的可执行文件。
+
+若浏览器限制读取本地文件，可以在 `promo/video` 目录运行 `python -m http.server 5174 --bind 127.0.0.1`，再设置 `ZMATRIX_VIDEO_URL=http://127.0.0.1:5174/index.html` 渲染。
 
 ## 文件
 

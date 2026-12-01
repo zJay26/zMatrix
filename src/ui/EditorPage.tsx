@@ -20,7 +20,6 @@ import {
 } from "lucide-react";
 import { diffLines } from "diff";
 import { db, changed } from "../core/db";
-import { copyDraft } from "../core/library";
 import { channels, channelFor } from "../platforms/catalog";
 import {
   freezeSnapshot,
@@ -405,22 +404,10 @@ export function EditorPage({
               disabled={exporting || uploading}
               onClick={() => {
                 setExporting(true);
-                const articleAtStart = draft.articleRef.current;
-                const variantsAtStart = draft.localRef.current;
-                void copyDraft(articleAtStart, Object.values(variants))
-                  .then((copy) => {
-                    if (
-                      draft.articleRef.current !== articleAtStart ||
-                      draft.localRef.current !== variantsAtStart
-                    ) {
-                      notify(
-                        "副本已保存到内容库。另存期间又有新的编辑，请再次另存以保留最新内容。",
-                      );
-                      return;
-                    }
-                    saveQueue.discard();
-                    onOpenCopy(copy);
-                  })
+                metadataEditor.current?.flush();
+                void draft
+                  .saveCopy()
+                  .then(onOpenCopy)
                   .catch((e) => setError(messageOf(e)))
                   .finally(() => setExporting(false));
               }}

@@ -210,9 +210,7 @@ export function App() {
       if (backupBusy.current) return;
       backupBusy.current = true;
       void import("../core/backup")
-        .then((m) =>
-          m.directoryBackup(directory.value as FileSystemDirectoryHandle),
-        )
+        .then((m) => m.directoryBackup(undefined, db, true))
         .then(() => setBackupError(""))
         .catch((e) => setBackupError(messageOf(e)))
         .finally(() => {
@@ -344,7 +342,9 @@ export function App() {
                   {backupError
                     ? "目录备份需要处理"
                     : directory
-                      ? `已备份 · ${relativeTime(backupAt?.value as number)}`
+                      ? backupAt
+                        ? `已备份 · ${relativeTime(backupAt.value as number)}`
+                        : "等待首次备份"
                       : "建议设置文件夹备份"}
                 </small>
               </span>

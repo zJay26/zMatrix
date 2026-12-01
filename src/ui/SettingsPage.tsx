@@ -18,7 +18,7 @@ import {
   directoryBackup,
   exportBackup,
   inspectBackup,
-  restoreBackup,
+  mergeInspectedBackup,
 } from "../core/backup";
 import { downloadBlob } from "../core/assets";
 import { isExtension } from "../platforms/browser-adapter";
@@ -59,11 +59,9 @@ export function SettingsPage({
   const [error, setError] = useState("");
   const setNotice = useNotify();
   const [busy, setBusy] = useState(false);
-  const [restore, setRestore] = useState<{
-    file: File;
-    articles: number;
-    assets: number;
-  } | null>(null);
+  const [restore, setRestore] = useState<Awaited<
+    ReturnType<typeof inspectBackup>
+  > | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const act = async (fn: () => Promise<unknown>, success?: string) => {
     setBusy(true);
@@ -83,8 +81,8 @@ export function SettingsPage({
       return;
     }
     void act(async () => {
-      const handle = await chooseBackupDirectory();
-      await directoryBackup(handle);
+      await chooseBackupDirectory();
+      await directoryBackup();
     }, "备份目录已设置，首次备份已完成。");
   };
   const changePreference = (patch: Partial<Preferences>) => {
@@ -333,15 +331,7 @@ export function SettingsPage({
             </button>
             <button
               disabled={!directory || busy}
-              onClick={() =>
-                void act(
-                  () =>
-                    directoryBackup(
-                      directory!.value as FileSystemDirectoryHandle,
-                    ),
-                  "备份已完成。",
-                )
-              }
+              onClick={() => void act(() => directoryBackup(), "备份已完成。")}
             >
               立即备份
             </button>
@@ -377,11 +367,7 @@ export function SettingsPage({
                 if (file)
                   void act(async () => {
                     const data = await inspectBackup(file);
-                    setRestore({
-                      file,
-                      articles: data.articles.length,
-                      assets: data.assets.length,
-                    });
+                    setRestore(data);
                   });
                 e.target.value = "";
               }}
@@ -391,10 +377,15 @@ export function SettingsPage({
         </section>
       )}
       {restore && (
-        <Modal title="恢复本地备份" onClose={() => setRestore(null)}>
+        <Modal
+          title="恢复本地备份"
+          dismissible={!busy}
+          onClose={() => setRestore(null)}
+        >
           <div className="form-stack">
             <p>
-              已校验 {restore.articles} 篇稿件、{restore.assets} 份素材。
+              已校验 {restore.articles.length} 篇稿件、{restore.assets.length}{" "}
+              份素材。
             </p>
             <p>
               恢复时合并缺失记录，已有本地记录保持原样；历史任务不会自动执行。
@@ -404,13 +395,15 @@ export function SettingsPage({
             </p>
           </div>
           <footer className="modal-actions">
-            <button onClick={() => setRestore(null)}>取消</button>
+            <button disabled={busy} onClick={() => setRestore(null)}>
+              取消
+            </button>
             <button
               className="primary"
               disabled={busy}
               onClick={() =>
                 void act(async () => {
-                  const count = await restoreBackup(restore.file);
+                  const count = await mergeInspectedBackup(restore);
                   setRestore(null);
                   setNotice(`已合并 ${count} 条记录。`);
                 })

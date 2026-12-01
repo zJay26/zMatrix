@@ -71,7 +71,13 @@ export function connectionOf(
     spec.channels.some((c) => c.id === p.channel),
   );
   const latest = [...own].sort((a, b) => b.checkedAt - a.checkedAt)[0];
-  const problems = own.flatMap((p) => p.problems);
+  const problems = own.flatMap((probe) =>
+    probe.problems.length || probe.editorFound || spec.manual
+      ? probe.problems
+      : [
+          `${spec.channels.find((c) => c.id === probe.channel)!.name}未识别到编辑器`,
+        ],
+  );
   const state: ConnectionState = !isExtension()
     ? "preview"
     : !access[spec.channels[0]!.id]
@@ -80,13 +86,15 @@ export function connectionOf(
         ? "ok"
         : problems.length
           ? "problem"
-          : own.some((p) => p.editorFound)
+          : spec.channels.every((c) =>
+                own.some((p) => p.channel === c.id && p.editorFound),
+              )
             ? "ok"
             : "unchecked";
   return {
     state,
     label: state === "ok" && spec.manual ? "已授权" : connectionLabels[state],
-    account: own.find((p) => p.account)?.account,
+    account: latest?.account,
     checkedAt: latest?.checkedAt,
     problems,
   };

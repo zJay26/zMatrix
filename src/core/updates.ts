@@ -32,11 +32,13 @@ export interface UpdateState {
 
 function parseVersion(value: string) {
   const match =
-    /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z.-]+)?$/.exec(
+    /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(
       value,
     );
   if (!match) return null;
-  return { numbers: match.slice(1, 4).map(Number), pre: match[4]?.split(".") };
+  const pre = match[4]?.split(".");
+  if (pre?.some((part) => /^0\d+$/.test(part))) return null;
+  return { numbers: match.slice(1, 4).map(BigInt), pre };
 }
 
 export function compareVersions(left: string, right: string): number {
@@ -45,7 +47,7 @@ export function compareVersions(left: string, right: string): number {
   if (!a || !b) throw new Error("版本号格式无效");
   for (let i = 0; i < 3; i++) {
     if (a.numbers[i] !== b.numbers[i])
-      return Math.sign(a.numbers[i]! - b.numbers[i]!);
+      return a.numbers[i]! < b.numbers[i]! ? -1 : 1;
   }
   if (!a.pre && !b.pre) return 0;
   if (!a.pre) return 1;
@@ -58,7 +60,7 @@ export function compareVersions(left: string, right: string): number {
     if (x === y) continue;
     const xn = /^\d+$/.test(x),
       yn = /^\d+$/.test(y);
-    if (xn && yn) return Math.sign(Number(x) - Number(y));
+    if (xn && yn) return BigInt(x) < BigInt(y) ? -1 : 1;
     if (xn !== yn) return xn ? -1 : 1;
     return x < y ? -1 : 1;
   }
@@ -162,21 +164,20 @@ export async function checkForUpdates({
   fetcher?: typeof fetch;
   now?: number;
 } = {}): Promise<UpdateState> {
-  const preferences = await getPreferences(database);
-  const previous = await getUpdateState(database);
-  if (
-    !manual &&
-    (!preferences.autoCheckUpdates ||
-      (previous.includePrereleases === preferences.includePrereleases &&
-        previous.attemptedAt !== undefined &&
-        now >= previous.attemptedAt &&
-        now - previous.attemptedAt < UPDATE_INTERVAL))
-  )
-    return previous;
-
   // A persisted lease also guards multiple preview tabs and service-worker wakeups.
   const owner = crypto.randomUUID();
   const acquired = await database.transaction("rw", database.meta, async () => {
+    const preferences = await getPreferences(database);
+    const previous = await getUpdateState(database);
+    if (
+      !manual &&
+      (!preferences.autoCheckUpdates ||
+        (previous.includePrereleases === preferences.includePrereleases &&
+          previous.attemptedAt !== undefined &&
+          now >= previous.attemptedAt &&
+          now - previous.attemptedAt < UPDATE_INTERVAL))
+    )
+      return false;
     const lease = await getMeta<{ owner: string; at: number } | null>(
       "updateCheckLease",
       null,
@@ -191,7 +192,8 @@ export async function checkForUpdates({
   });
   if (!acquired) return getUpdateState(database);
   try {
-    let next: UpdateState;
+    let data: unknown;
+    let failure: unknown;
     try {
       const response = await fetcher(UPDATE_API, {
         headers: { Accept: "application/vnd.github+json" },
@@ -206,43 +208,42 @@ export async function checkForUpdates({
             ? "版本检查暂时受限，请稍后重试"
             : `无法获取版本信息（${response.status}），请稍后重试`,
         );
-      next = {
-        ...previous,
-        attemptedAt: now,
-        checkedAt: now,
-        includePrereleases: preferences.includePrereleases,
-        release: latestRelease(
-          await response.json(),
-          preferences.includePrereleases,
-        ),
-        error: undefined,
-      };
+      data = await response.json();
     } catch (error) {
-      next = {
+      failure = error;
+    }
+    return await database.transaction("rw", database.meta, async () => {
+      const previous = await getUpdateState(database);
+      const lease = await getMeta<{ owner: string } | null>(
+        "updateCheckLease",
+        null,
+        database,
+      );
+      if (lease?.owner !== owner) return previous;
+      const { includePrereleases } = await getPreferences(database);
+      const next: UpdateState = {
         ...previous,
         attemptedAt: now,
-        includePrereleases: preferences.includePrereleases,
-        release:
-          previous.includePrereleases === preferences.includePrereleases
-            ? previous.release
-            : undefined,
-        checkedAt:
-          previous.includePrereleases === preferences.includePrereleases
-            ? previous.checkedAt
-            : undefined,
-        error:
+        includePrereleases,
+      };
+      try {
+        if (failure) throw failure;
+        next.release = latestRelease(data, includePrereleases);
+        next.checkedAt = now;
+        next.error = undefined;
+      } catch (error) {
+        if (previous.includePrereleases !== includePrereleases) {
+          next.release = undefined;
+          next.checkedAt = undefined;
+        }
+        next.error =
           error instanceof Error && error.message.includes("版本")
             ? error.message
-            : "检查失败，请检查网络后重试",
-      };
-    }
-    await database.transaction("rw", database.meta, async () => {
-      // Retain a dismissal made while a request was in flight.
-      const latest = await getUpdateState(database);
-      next.dismissedVersion = latest.dismissedVersion;
+            : "检查失败，请检查网络后重试";
+      }
       await database.meta.put({ key: UPDATE_KEY, value: next });
+      return next;
     });
-    return next;
   } finally {
     await database.transaction("rw", database.meta, async () => {
       const lease = await getMeta<{ owner: string } | null>(

@@ -125,18 +125,16 @@ export function BatchDistributeDialog({
       channel,
       "fill",
     );
-    const reason = failures[key]
-      ? failures[key]
-      : issues.length
-        ? issues.join("；")
-        : duplicates[key]
-          ? "此版本已分发过"
-          : isExtension() && access[channel] === false
-            ? "平台未连接"
-            : "";
+    const reason = issues.length
+      ? issues.join("；")
+      : duplicates[key]
+        ? "此版本已分发过"
+        : isExtension() && access[channel] === false
+          ? "平台未连接"
+          : "";
     return {
       key,
-      reason,
+      reason: failures[key] || reason,
       failed: !!failures[key],
       skipped: !!duplicates[key] && !issues.length && !failures[key],
       ok: !reason,
@@ -292,7 +290,7 @@ export function BatchDistributeDialog({
                     const state = cell(article, c.id);
                     return (
                       <td key={c.id} title={state.reason || "就绪"}>
-                        {state.ok ? (
+                        {state.ok && !state.failed ? (
                           <span className="cell-ok">
                             <Check size={15} />
                             就绪
@@ -339,7 +337,11 @@ export function BatchDistributeDialog({
           ) : (
             <Send size={16} />
           )}
-          {busy ? "正在准备内容…" : "填入平台"}
+          {busy
+            ? "正在准备内容…"
+            : Object.keys(failures).length
+              ? "重试就绪项"
+              : "填入平台"}
         </button>
       </footer>
     </Modal>
