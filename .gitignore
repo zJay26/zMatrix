@@ -13,3 +13,5 @@ web-ext.config.ts
 *.key
 .DS_Store
 Thumbs.db
+
+/design/icon-options*/

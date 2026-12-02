@@ -10,14 +10,7 @@ import type {
 } from "../core/model";
 export interface PageRequest {
   action:
-    | "probe"
-    | "fill"
-    | "save"
-    | "publish"
-    | "prepare-publish"
-    | "inspect"
-    | "metrics"
-    | "comments";
+    "probe" | "fill" | "save" | "publish" | "inspect" | "metrics" | "comments";
   channel: ChannelId;
   taskId?: string;
   snapshot?: Snapshot;
@@ -42,8 +35,6 @@ export interface PageResult {
   editorFound?: boolean;
   draftControl?: boolean;
   publishControl?: boolean;
-  readyToPublish?: boolean;
-  preparationDetail?: string;
   problems?: string[];
   metrics?: Metric[];
   comments?: CommentPage;
@@ -78,7 +69,7 @@ export async function pageDriver(request: PageRequest): Promise<PageResult> {
       throw new Error("保存草稿需由用户在原站手动点击。");
     if (platform === "cnblogs") {
       if (
-        ["fill", "prepare-publish"].includes(request.action) &&
+        request.action === "fill" &&
         (!request.protectedCnblogs ||
           location.origin !== "https://i.cnblogs.com" ||
           location.pathname !== "/posts/edit")
@@ -532,63 +523,8 @@ export async function pageDriver(request: PageRequest): Promise<PageResult> {
       });
     };
     if (request.action === "inspect") return inspect();
-    if (request.action === "prepare-publish") {
-      if (!snapshot || !content) throw new Error("缺少发布版本");
-      if (normalized(value(title())) !== normalized(snapshot.title))
-        throw new Error("平台标题与预览版本不一致，停止发布。");
-      const compare = (text: string) =>
-        normalized(text.replace(/!\[[^\]]*\]\([^)]*\)/g, ""));
-      const bodyText = compare(value(editor()));
-      const expected = compare(
-        platform === "juejin" || platform === "csdn" || platform === "cnblogs"
-          ? content.markdown
-          : content.text,
-      );
-      if (!bodyText || bodyText !== expected)
-        throw new Error("平台正文与预览版本不一致，停止发布。");
-      const imageState = inspect();
-      const expectedImages =
-        request.channel === "xiaohongshu:note"
-          ? snapshot.imageIds.length
-          : (content.html.match(/<img\b/g)?.length ?? 0);
-      if (imageState.localImages || (imageState.images ?? 0) < expectedImages)
-        throw new Error("图片尚未完整上传或无法核对，停止发布。");
-      // Never infer that an ambiguous "发布" button only opens another dialog.
-      // Other native publish settings need evidence before their routes can be marked ready.
-      const pending: string[] = [];
-      if (snapshot.metadata.coverId) pending.push("所选封面尚未完成上传核对");
-      if (snapshot.metadata.category) pending.push("所选分类尚未完成核对");
-      if (snapshot.metadata.tags.length) pending.push("所选标签尚未完成核对");
-      if (
-        snapshot.metadata.summary &&
-        (platform !== "cnblogs" ||
-          normalized(value(first(["textarea#summary"]))) !==
-            normalized(snapshot.metadata.summary))
-      )
-        pending.push("摘要尚未完成核对");
-      if (platform !== "cnblogs")
-        pending.push("该平台的最终发布设置流程尚待实测");
-      const final = button(publishLabels);
-      if (!final) pending.push("尚未识别到唯一的最终发布按钮");
-      else if (
-        (final as HTMLButtonElement).disabled ||
-        final.getAttribute("aria-disabled") === "true"
-      )
-        pending.push("平台发布按钮尚不可用");
-      const invalid = Array.from(
-        document.querySelectorAll<
-          HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-        >("input[required],textarea[required],select[required]"),
-      ).some((e) => visible(e) && !e.disabled && !e.validity.valid);
-      if (invalid) pending.push("原站仍有未完成的必填字段");
-      return result({
-        ...imageState,
-        readyToPublish: !pending.length,
-        preparationDetail: pending.length
-          ? `内容已核对；${pending.join("；")}。未点击发布，尚不算发布前流程验收通过。`
-          : "标题、正文、配图和可见必填字段已核对，已停在最终发布按钮前。请在此标签页手动发布。",
-      });
-    }
+    if (request.action !== "metrics" && request.action !== "comments")
+      throw new Error("不支持的页面操作，请重新加载工作台。");
     if (platform === "linuxdo" && request.remoteId) {
       const response = await fetch(
         `/t/${encodeURIComponent(request.remoteId)}.json`,

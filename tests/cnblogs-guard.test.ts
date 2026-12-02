@@ -90,9 +90,7 @@ beforeEach(() => {
           if (func === cnblogsHandoffToken)
             return [{ result: (await getCnblogsGuard(7))?.token }];
           calls.push(args![0].action);
-          return [
-            { result: { ok: true, url: editorUrl, readyToPublish: true } },
-          ];
+          return [{ result: { ok: true, url: editorUrl } }];
         },
       ),
     },
@@ -296,7 +294,7 @@ describe("原站可信点击交接", () => {
       type: "cnblogsGuardStatus",
     });
   });
-  it("受保护的新稿可以填入并核对，期间不点任何保存或发布按钮", async () => {
+  it("受保护的新稿可以填入，期间不点任何保存或发布按钮", async () => {
     document.body.innerHTML =
       '<form><input id="post-title"><textarea id="md-editor"></textarea><button>发布</button><button>存为草稿</button></form>';
     const click = vi.fn();
@@ -317,9 +315,6 @@ describe("原站可信点击交接", () => {
       title: f.snapshot.title,
       body: "正文",
     });
-    expect(
-      await pageDriver({ ...request, action: "prepare-publish" }),
-    ).toMatchObject({ ok: true, readyToPublish: true });
     expect(click).not.toHaveBeenCalled();
     expect(await pageDriver({ ...request, action: "save" })).toMatchObject({
       ok: false,

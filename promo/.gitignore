@@ -5,3 +5,5 @@ out/sheet*.png
 out/wave.png
 out/seg_*
 out/list_*
+
+out/*.mp4
