@@ -31,43 +31,25 @@ describe("平台页面保护", () => {
       expect(click).not.toHaveBeenCalled();
     },
   );
-  it("准备发布核对内容后停在最终按钮前，不触发 click 或 submit", async () => {
-    vi.stubGlobal("location", new URL("https://juejin.cn/editor/drafts/42"));
-    document.body.innerHTML =
-      '<form><input class="title-input" value="本地验收稿"><textarea class="CodeMirror">正文</textarea><button type="submit">发布</button></form>';
+  it("旧发布前核对请求被拒绝，不读取话题数据或触发发布", async () => {
+    vi.stubGlobal("location", new URL("https://linux.do/t/123"));
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    document.body.innerHTML = "<button>发布</button>";
     const click = vi.fn();
-    const submit = vi.fn();
     document.querySelector("button")!.onclick = click;
-    document.querySelector("form")!.onsubmit = submit;
-    const f = await fixture("juejin:article");
-    f.snapshot.metadata.tags = [];
     const result = await pageDriver({
+      // @ts-expect-error Older clients can still send this removed command.
       action: "prepare-publish",
-      channel: "juejin:article",
-      snapshot: f.snapshot,
-      content: f.prepared,
+      channel: "linuxdo:topic",
+      remoteId: "123",
     });
-    expect(result).toMatchObject({ ok: true, readyToPublish: false });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("不支持"),
+    });
+    expect(fetch).not.toHaveBeenCalled();
     expect(click).not.toHaveBeenCalled();
-    expect(submit).not.toHaveBeenCalled();
-  });
-  it("正文一致但分类、封面或必填项未核对时，不宣称已到最终发布步骤", async () => {
-    vi.stubGlobal("location", new URL("https://juejin.cn/editor/drafts/42"));
-    document.body.innerHTML =
-      '<input class="title-input" value="本地验收稿"><textarea class="CodeMirror">正文</textarea><input required value=""><button>发布</button>';
-    const f = await fixture("juejin:article");
-    f.snapshot.metadata.coverId = "a".repeat(64);
-    f.snapshot.metadata.category = "技术";
-    const result = await pageDriver({
-      action: "prepare-publish",
-      channel: "juejin:article",
-      snapshot: f.snapshot,
-      content: f.prepared,
-    });
-    expect(result).toMatchObject({ ok: true, readyToPublish: false });
-    expect(result.preparationDetail).toContain("封面");
-    expect(result.preparationDetail).toContain("分类");
-    expect(result.preparationDetail).toContain("必填字段");
   });
   it("审核说明不是审核状态，不能把提示文字当作提交结果", async () => {
     document.body.innerHTML =
@@ -92,7 +74,7 @@ describe("平台页面保护", () => {
   it("标签页离开目标平台时不填充或提交", async () => {
     vi.stubGlobal("location", new URL("https://example.com"));
     const result = await pageDriver({
-      action: "prepare-publish",
+      action: "fill",
       channel: "cnblogs:article",
     });
     expect(result.ok).toBe(false);
@@ -141,24 +123,5 @@ describe("平台页面保护", () => {
     expect(
       (document.querySelector("textarea") as HTMLTextAreaElement).value,
     ).toBe("我的正文");
-  });
-  it("最终按钮不唯一时停止，不根据文字猜测点击", async () => {
-    vi.stubGlobal("location", new URL("https://juejin.cn/editor/drafts/42"));
-    document.body.innerHTML =
-      '<input class="title-input" value="本地验收稿"><textarea class="CodeMirror">正文</textarea><button>发布</button><button>发布</button>';
-    const f = await fixture("juejin:article");
-    const click = vi.fn();
-    document
-      .querySelectorAll("button")
-      .forEach((button) => (button.onclick = click));
-    const result = await pageDriver({
-      action: "prepare-publish",
-      channel: "juejin:article",
-      snapshot: f.snapshot,
-      content: f.prepared,
-    });
-    expect(result.ok).toBe(true);
-    expect(result.readyToPublish).toBe(false);
-    expect(click).not.toHaveBeenCalled();
   });
 });

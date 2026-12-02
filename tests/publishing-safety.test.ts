@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 describe("博客园页面写入保护", () => {
-  it.each(["fill", "save", "prepare-publish"] as const)(
+  it.each(["fill", "save"] as const)(
     "%s 在任何页面写入与事件发生前拒绝",
     async (action) => {
       vi.stubGlobal("location", new URL("https://i.cnblogs.com/posts/edit"));

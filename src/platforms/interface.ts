@@ -21,6 +21,7 @@ export interface Receipt {
     | "reviewing"
     | "published"
     | "uncertain"
+    // Retained when verification cannot resolve a historical task.
     | "awaiting_publish"
     | "awaiting_review";
   url?: string;
