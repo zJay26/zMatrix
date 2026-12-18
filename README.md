@@ -14,6 +14,7 @@
 <p align="center">
   <a href="https://github.com/zJay26/zMatrix/actions/workflows/ci.yml"><img src="https://github.com/zJay26/zMatrix/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/zJay26/zMatrix/releases"><img src="https://img.shields.io/github/v/tag/zJay26/zMatrix?label=preview&amp;color=2D64E8" alt="Preview version" /></a>
+  <a href="https://github.com/zJay26/zMatrix/releases"><img src="https://img.shields.io/github/downloads/zJay26/zMatrix/total?label=%E4%B8%8B%E8%BD%BD" alt="累计下载量" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-25A982" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Microsoft_Edge-MV3-25A982" alt="Microsoft Edge Manifest V3" />
   <img src="https://img.shields.io/badge/status-developer_preview-F2B647" alt="Developer preview" />
